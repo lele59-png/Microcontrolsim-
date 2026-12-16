@@ -618,18 +618,26 @@ export function findOpenHoleOnStrip(
   return undefined;
 }
 
-export function findFreeBreadboardPlacement(
+export function tryFindFreeBreadboardPlacement(
   def: ComponentDefinition,
   existing: PlacedComponent[],
   definitions: ComponentDefinition[],
   rotation = 0
-): [number, number] {
+): [number, number] | null {
   const pin0 = def.pins[0];
-  if (!pin0) return [BB_ORIGIN_X + 40, BB_ORIGIN_Y + 60];
+  if (!pin0) return null;
 
   const occupiedTopCols = new Set<number>();
   const occupiedBotCols = new Set<number>();
-  const existingRects: Rect2D[] = [];
+  const occupiedHoles = new Set<string>();
+  const existingRects: Rect2D[] = [
+    {
+      x: BOARD_X - 8,
+      y: BOARD_Y - 10,
+      w: BOARD_W + 16,
+      h: BOARD_H + 20,
+    },
+  ];
 
   for (const c of existing) {
     const cDef = definitions.find((d) => d.id === c.defId);
@@ -639,6 +647,7 @@ export function findFreeBreadboardPlacement(
       const [px, py] = getRotatedComponentPinPos(c, cDef, p.name);
       const h = findNearestBreadboardHole(px, py, 10);
       if (h) {
+        occupiedHoles.add(h.ref);
         if (TOP_ROWS.has(h.rowLabel)) occupiedTopCols.add(h.col);
         else if (BOT_ROWS.has(h.rowLabel)) occupiedBotCols.add(h.col);
       }
@@ -699,60 +708,81 @@ export function findFreeBreadboardPlacement(
       ? ['F', 'B', 'C']
       : ['D', 'E', 'C', 'G', 'H'];
 
-  for (const rowKey of candidateRows) {
-    for (let col = 4; col <= BB_COLS - 1; col++) {
-      const anchorHole = getHoleByRef(`bb:${rowKey}_${col}`);
-      if (!anchorHole) continue;
-      const candX = anchorHole.x - rotPin0[0];
-      const candY = anchorHole.y - rotPin0[1];
+  for (const strictStripCheck of [true, false]) {
+    const rowsToCheck = strictStripCheck
+      ? candidateRows
+      : Array.from(new Set([...candidateRows, 'A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J']));
 
-      const candComp: PlacedComponent = { ...probeComp, x: candX, y: candY };
-      const candRect = getComponentBodyRect(candComp, def);
+    for (const rowKey of rowsToCheck) {
+      for (let col = 2; col <= BB_COLS - 1; col++) {
+        const anchorHole = getHoleByRef(`bb:${rowKey}_${col}`);
+        if (!anchorHole) continue;
+        const candX = anchorHole.x - rotPin0[0];
+        const candY = anchorHole.y - rotPin0[1];
 
-      // Ensure body does not overlap any existing component body
-      if (existingRects.some((r) => rectsOverlap(candRect, r, 6))) {
-        continue;
-      }
+        const candComp: PlacedComponent = { ...probeComp, x: candX, y: candY };
+        const candRect = getComponentBodyRect(candComp, def);
 
-      let valid = true;
-      for (const rp of relPins) {
-        const px = candX + rotPin0[0] + rp.dx;
-        const py = candY + rotPin0[1] + rp.dy;
-        const h = findNearestBreadboardHole(px, py, 1.0);
-        if (!h || h.rowLabel === 'TP' || h.rowLabel === 'TN' || h.rowLabel === 'BP' || h.rowLabel === 'BN') {
-          valid = false;
-          break;
+        // Ensure body does not overlap any existing component body or MCU board
+        if (existingRects.some((r) => rectsOverlap(candRect, r, 6))) {
+          continue;
         }
-        if (TOP_ROWS.has(h.rowLabel) && occupiedTopCols.has(h.col)) {
-          valid = false;
-          break;
+
+        let valid = true;
+        for (const rp of relPins) {
+          const px = candX + rotPin0[0] + rp.dx;
+          const py = candY + rotPin0[1] + rp.dy;
+          const h = findNearestBreadboardHole(px, py, 1.5);
+          if (!h || h.rowLabel === 'TP' || h.rowLabel === 'TN' || h.rowLabel === 'BP' || h.rowLabel === 'BN') {
+            valid = false;
+            break;
+          }
+          if (occupiedHoles.has(h.ref)) {
+            valid = false;
+            break;
+          }
+          if (strictStripCheck) {
+            if (TOP_ROWS.has(h.rowLabel) && occupiedTopCols.has(h.col)) {
+              valid = false;
+              break;
+            }
+            if (BOT_ROWS.has(h.rowLabel) && occupiedBotCols.has(h.col)) {
+              valid = false;
+              break;
+            }
+            // Ensure at least 1 other hole on the same strip is NOT covered by this component's body
+            const stripRows = TOP_ROWS.has(h.rowLabel)
+              ? ['A', 'B', 'C', 'D', 'E']
+              : ['F', 'G', 'H', 'I', 'J'];
+            const hasOpenClearHole = stripRows.some((rk) => {
+              if (rk === h.rowLabel) return false;
+              const sh = getHoleByRef(`bb:${rk}_${h.col}`);
+              return sh ? !isPointInsideRect(sh.x, sh.y, candRect, 4.5) : false;
+            });
+            if (!hasOpenClearHole) {
+              valid = false;
+              break;
+            }
+          }
         }
-        if (BOT_ROWS.has(h.rowLabel) && occupiedBotCols.has(h.col)) {
-          valid = false;
-          break;
+        if (valid) {
+          return [candX, candY];
         }
-        // Ensure at least 1 other hole on the same strip is NOT covered by this component's body
-        const stripRows = TOP_ROWS.has(h.rowLabel)
-          ? ['A', 'B', 'C', 'D', 'E']
-          : ['F', 'G', 'H', 'I', 'J'];
-        const hasOpenClearHole = stripRows.some((rk) => {
-          if (rk === h.rowLabel) return false;
-          const sh = getHoleByRef(`bb:${rk}_${h.col}`);
-          return sh ? !isPointInsideRect(sh.x, sh.y, candRect, 4.5) : false;
-        });
-        if (!hasOpenClearHole) {
-          valid = false;
-          break;
-        }
-      }
-      if (valid) {
-        return [candX, candY];
       }
     }
   }
 
-  const fallbackRow = def.model === 'seven_seg' ? 'C' : isUprightBottomPins ? 'F' : 'E';
-  const fallbackHole = getHoleByRef(`bb:${fallbackRow}_10`);
-  if (fallbackHole) return [fallbackHole.x - rotPin0[0], fallbackHole.y - rotPin0[1]];
-  return [BB_ORIGIN_X + 40, BB_ORIGIN_Y + 60];
+  return null;
 }
+
+export function findFreeBreadboardPlacement(
+  def: ComponentDefinition,
+  existing: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  rotation = 0
+): [number, number] {
+  const placed = tryFindFreeBreadboardPlacement(def, existing, definitions, rotation);
+  if (placed) return placed;
+  return [BB_ORIGIN_X + 16, BB_ORIGIN_Y + BB_HEIGHT + 32];
+}
+

@@ -178,7 +178,8 @@ export const SerialPlotterPane: React.FC = () => {
       ? state.boardSerialLines
       : state.serialLines;
 
-  const parsedSerialEntries = useMemo(() => {
+  // Parse ALL incoming serial lines from active Serial Monitor so full captured history can be exported to CSV
+  const fullSerialEntries = useMemo(() => {
     const entries: Array<{
       timestampMs: number;
       values: Record<string, number>;
@@ -186,7 +187,7 @@ export const SerialPlotterPane: React.FC = () => {
     const varNamesOrdered: string[] = [];
     const seenVars = new Set<string>();
 
-    for (const line of activeSerialSourceLines.slice(-windowSize)) {
+    for (const line of activeSerialSourceLines) {
       const parsed = parseSerialLineTelemetry(line.text);
       const keys = Object.keys(parsed);
       if (keys.length === 0) continue;
@@ -200,12 +201,17 @@ export const SerialPlotterPane: React.FC = () => {
     }
 
     return { entries, varNamesOrdered };
-  }, [activeSerialSourceLines, windowSize]);
+  }, [activeSerialSourceLines]);
+
+  const parsedSerialEntries = useMemo(() => {
+    const entries = fullSerialEntries.entries.slice(-windowSize);
+    return { entries, varNamesOrdered: fullSerialEntries.varNamesOrdered };
+  }, [fullSerialEntries, windowSize]);
 
   // Build available series metadata (Serial variables + selected/active pins)
-  const { allVarSeries, allPinSeries, liveRows } = useMemo(() => {
+  const { allVarSeries, allPinSeries, liveRows, fullCapturedRows } = useMemo(() => {
     const latestVarValues: Record<string, number> = {};
-    for (const entry of parsedSerialEntries.entries) {
+    for (const entry of fullSerialEntries.entries) {
       Object.assign(latestVarValues, entry.values);
     }
 
@@ -219,7 +225,7 @@ export const SerialPlotterPane: React.FC = () => {
       }
     }
 
-    const varSeriesList: TrackedSeriesMeta[] = parsedSerialEntries.varNamesOrdered.map(
+    const varSeriesList: TrackedSeriesMeta[] = fullSerialEntries.varNamesOrdered.map(
       (varName, idx) => ({
         id: `var:${varName}`,
         dataKey: `ser_${idx}`,
@@ -243,72 +249,85 @@ export const SerialPlotterPane: React.FC = () => {
     const enabledVars = varSeriesList.filter((s) => !disabledVarNames.includes(s.label));
     const enabledPins = pinSeriesList.filter((s) => trackedPins.includes(s.label.replace(/^Pin /, '')));
 
-    const pinSamples = state.oscilloscopeSamples.slice(-windowSize);
-    const serSamples = parsedSerialEntries.entries;
-
-    const rows: PlotRow[] = [];
-    if (enabledVars.length > 0 && enabledPins.length > 0 && pinSamples.length > 0) {
-      const count = Math.max(serSamples.length, pinSamples.length);
-      for (let i = 0; i < count; i++) {
-        const serIdx = Math.min(
-          serSamples.length - 1,
-          Math.floor((i * serSamples.length) / count)
-        );
-        const pinIdx = Math.min(
-          pinSamples.length - 1,
-          Math.floor((i * pinSamples.length) / count)
-        );
-        const serEntry = serSamples[serIdx];
-        const pinEntry = pinSamples[pinIdx];
-        const row: PlotRow = {
-          xLabel: `${(pinEntry.timeMs / 1000).toFixed(1)}s`,
-          timeMs: Number(pinEntry.timeMs.toFixed(2)),
-        };
-        for (const vs of enabledVars) {
-          const val = serEntry?.values[vs.label];
-          if (val !== undefined) row[vs.dataKey] = val;
+    const buildRows = (
+      serSamples: Array<{ timestampMs: number; values: Record<string, number> }>,
+      pinSamples: typeof state.oscilloscopeSamples
+    ): PlotRow[] => {
+      const rows: PlotRow[] = [];
+      if (enabledVars.length > 0 && enabledPins.length > 0 && pinSamples.length > 0) {
+        const count = Math.max(serSamples.length, pinSamples.length);
+        for (let i = 0; i < count; i++) {
+          const serIdx = Math.min(
+            serSamples.length - 1,
+            Math.floor((i * serSamples.length) / count)
+          );
+          const pinIdx = Math.min(
+            pinSamples.length - 1,
+            Math.floor((i * pinSamples.length) / count)
+          );
+          const serEntry = serSamples[serIdx];
+          const pinEntry = pinSamples[pinIdx];
+          const row: PlotRow = {
+            xLabel: `${(pinEntry.timeMs / 1000).toFixed(1)}s`,
+            timeMs: Number(pinEntry.timeMs.toFixed(2)),
+            timestampMs: serEntry?.timestampMs,
+          };
+          for (const vs of enabledVars) {
+            const val = serEntry?.values[vs.label];
+            if (val !== undefined) row[vs.dataKey] = val;
+          }
+          for (const ps of enabledPins) {
+            const pinName = ps.label.replace(/^Pin /, '');
+            const v = pinEntry?.voltages[pinName];
+            if (v !== undefined) row[ps.dataKey] = Number(v.toFixed(3));
+          }
+          rows.push(row);
         }
-        for (const ps of enabledPins) {
-          const pinName = ps.label.replace(/^Pin /, '');
-          const v = pinEntry?.voltages[pinName];
-          if (v !== undefined) row[ps.dataKey] = Number(v.toFixed(3));
-        }
-        rows.push(row);
+      } else if (enabledVars.length > 0) {
+        const baseTs = serSamples[0]?.timestampMs ?? 0;
+        serSamples.forEach((entry, idx) => {
+          const row: PlotRow = {
+            xLabel: `#${idx + 1}`,
+            timeMs: Math.max(0, Math.round(entry.timestampMs - baseTs)),
+            timestampMs: entry.timestampMs,
+          };
+          for (const vs of enabledVars) {
+            const val = entry.values[vs.label];
+            if (val !== undefined) row[vs.dataKey] = val;
+          }
+          rows.push(row);
+        });
+      } else if (enabledPins.length > 0 && pinSamples.length > 0) {
+        pinSamples.forEach((sample) => {
+          const row: PlotRow = {
+            xLabel: `${(sample.timeMs / 1000).toFixed(1)}s`,
+            timeMs: Number(sample.timeMs.toFixed(2)),
+          };
+          for (const ps of enabledPins) {
+            const pinName = ps.label.replace(/^Pin /, '');
+            const v = sample.voltages[pinName];
+            if (v !== undefined) row[ps.dataKey] = Number(v.toFixed(3));
+          }
+          rows.push(row);
+        });
       }
-    } else if (enabledVars.length > 0) {
-      const baseTs = serSamples[0]?.timestampMs ?? 0;
-      serSamples.forEach((entry, idx) => {
-        const row: PlotRow = {
-          xLabel: `#${idx + 1}`,
-          timeMs: Math.max(0, Math.round(entry.timestampMs - baseTs)),
-        };
-        for (const vs of enabledVars) {
-          const val = entry.values[vs.label];
-          if (val !== undefined) row[vs.dataKey] = val;
-        }
-        rows.push(row);
-      });
-    } else if (enabledPins.length > 0 && pinSamples.length > 0) {
-      pinSamples.forEach((sample) => {
-        const row: PlotRow = {
-          xLabel: `${(sample.timeMs / 1000).toFixed(1)}s`,
-          timeMs: Number(sample.timeMs.toFixed(2)),
-        };
-        for (const ps of enabledPins) {
-          const pinName = ps.label.replace(/^Pin /, '');
-          const v = sample.voltages[pinName];
-          if (v !== undefined) row[ps.dataKey] = Number(v.toFixed(3));
-        }
-        rows.push(row);
-      });
-    }
+      return rows;
+    };
+
+    const rows = buildRows(
+      parsedSerialEntries.entries,
+      state.oscilloscopeSamples.slice(-windowSize)
+    );
+    const fullRows = buildRows(fullSerialEntries.entries, state.oscilloscopeSamples);
 
     return {
       allVarSeries: varSeriesList,
       allPinSeries: pinSeriesList,
       liveRows: rows,
+      fullCapturedRows: fullRows,
     };
   }, [
+    fullSerialEntries,
     parsedSerialEntries,
     state.oscilloscopeSamples,
     state.pinStates,
@@ -327,8 +346,13 @@ export const SerialPlotterPane: React.FC = () => {
     return [...vars, ...pins];
   }, [allVarSeries, allPinSeries, disabledVarNames, trackedPins]);
 
+  const [pausedFullRows, setPausedFullRows] = useState<PlotRow[] | null>(null);
   const displayedSeries = isPaused && pausedSnapshot ? pausedSnapshot.series : activeLiveSeries;
   const displayedRows = isPaused && pausedSnapshot ? pausedSnapshot.rows : liveRows;
+  const exportableRows =
+    isPaused && pausedFullRows && pausedFullRows.length > 0
+      ? pausedFullRows
+      : fullCapturedRows;
 
   const hasSerialSeries = displayedSeries.some((s) => s.kind === 'var');
   const hasPinSeries = displayedSeries.some((s) => s.kind === 'pin');
@@ -348,26 +372,34 @@ export const SerialPlotterPane: React.FC = () => {
   const togglePause = () => {
     if (!isPaused) {
       setPausedSnapshot({ rows: liveRows, series: activeLiveSeries });
+      setPausedFullRows(fullCapturedRows);
       setIsPaused(true);
     } else {
       setPausedSnapshot(null);
+      setPausedFullRows(null);
       setIsPaused(false);
     }
   };
 
   const handleExportCsv = async () => {
-    if (displayedRows.length === 0 || displayedSeries.length === 0) return;
+    if (exportableRows.length === 0 || displayedSeries.length === 0) return;
     const headers = [
       'Sample',
       'Time_ms',
+      'Timestamp_ISO',
       'Label',
       ...displayedSeries.map((s) => (s.kind === 'pin' ? `${s.label} (V)` : s.label)),
     ];
     const csvLines = [headers.map(escapeCsvCell).join(',')];
-    displayedRows.forEach((row, idx) => {
+    exportableRows.forEach((row, idx) => {
+      const isoTs =
+        typeof row.timestampMs === 'number' && Number.isFinite(row.timestampMs)
+          ? new Date(row.timestampMs).toISOString()
+          : '';
       const cells = [
         idx + 1,
         row.timeMs ?? '',
+        isoTs,
         row.xLabel ?? '',
         ...displayedSeries.map((s) => row[s.dataKey] ?? ''),
       ];
@@ -385,8 +417,8 @@ export const SerialPlotterPane: React.FC = () => {
         if (!res.canceled) {
           showToast(
             isMs
-              ? `Data Serial Plotter dieksport (${displayedRows.length} baris): ${fileName}`
-              : `Serial Plotter CSV exported (${displayedRows.length} rows): ${fileName}`
+              ? `Data Serial Plotter dieksport (${exportableRows.length} sampel): ${fileName}`
+              : `Serial Plotter CSV exported (${exportableRows.length} samples): ${fileName}`
           );
         }
         return;
@@ -404,8 +436,8 @@ export const SerialPlotterPane: React.FC = () => {
     if (res.ok) {
       showToast(
         isMs
-          ? `CSV dieksport (${displayedRows.length} sampel): ${res.publicPath || fileName}`
-          : `CSV exported (${displayedRows.length} samples): ${res.publicPath || fileName}`
+          ? `CSV dieksport (${exportableRows.length} sampel): ${res.publicPath || fileName}`
+          : `CSV exported (${exportableRows.length} samples): ${res.publicPath || fileName}`
       );
     } else if (res.error) {
       showToast(res.error);
@@ -533,16 +565,16 @@ export const SerialPlotterPane: React.FC = () => {
           <button
             type="button"
             onClick={() => void handleExportCsv()}
-            disabled={displayedRows.length === 0 || displayedSeries.length === 0}
+            disabled={exportableRows.length === 0 || displayedSeries.length === 0}
             title={
               isMs
-                ? 'Eksport data Serial Plotter ke fail CSV untuk analisis graf'
-                : 'Export Serial Plotter data to CSV file for graph analysis'
+                ? `Eksport semua ${exportableRows.length} sampel data sensor ke fail CSV`
+                : `Export all ${exportableRows.length} captured sensor samples to CSV file`
             }
             className="h-6 px-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-300 disabled:opacity-40 disabled:pointer-events-none flex items-center gap-1 text-[10.5px] font-semibold cursor-pointer"
           >
             <Download className="w-3 h-3" />
-            <span>{isMs ? 'Eksport CSV' : 'CSV'}</span>
+            <span>{isMs ? 'Eksport CSV' : 'Export CSV'}</span>
           </button>
 
           <button

@@ -26,6 +26,8 @@ import {
   getHoleByRef,
   getRotatedComponentPinPos,
   rectsOverlap,
+  snapComponentToBreadboardGrid,
+  tryFindFreeBreadboardPlacement,
   type Rect2D,
 } from './breadboardLayout';
 import { getComponentLabelPrefix, resolveComponentLabels } from './componentLabels';
@@ -670,14 +672,15 @@ function buildPlan(
   // Auto-generated SIMULATED I2C / load cell sensors when definitions exist
   const hasDef = (id: string) => Boolean(definitions?.some((d) => d.id === id));
 
+  const bmpId = hasDef('bmp280') ? 'bmp280' : hasDef('auto_bmp280') ? 'auto_bmp280' : null;
   if (
-    hasDef('auto_bmp280') &&
+    bmpId &&
     (/#include\s*[<"](?:Adafruit_BMP280\.h|BMP280\.h)[>"]|\bAdafruit_BMP280\b/.test(src))
   ) {
     const vars = Array.from(src.matchAll(/Adafruit_BMP280\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
     parts.push({
-      key: 'auto_bmp280',
-      defId: 'auto_bmp280',
+      key: bmpId,
+      defId: bmpId,
       pinBindings: [
         ['VCC', '3.3V'],
         ['GND', 'GND'],
@@ -690,14 +693,15 @@ function buildPlan(
     assignedPins.add(board.i2c.scl);
   }
 
+  const shtId = hasDef('sht31') ? 'sht31' : hasDef('auto_sht31') ? 'auto_sht31' : null;
   if (
-    hasDef('auto_sht31') &&
+    shtId &&
     (/#include\s*[<"](?:Adafruit_SHT31\.h|SHT31\.h)[>"]|\bAdafruit_SHT31\b/.test(src))
   ) {
     const vars = Array.from(src.matchAll(/Adafruit_SHT31\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
     parts.push({
-      key: 'auto_sht31',
-      defId: 'auto_sht31',
+      key: shtId,
+      defId: shtId,
       pinBindings: [
         ['VCC', vccPin],
         ['GND', 'GND'],
@@ -710,14 +714,15 @@ function buildPlan(
     assignedPins.add(board.i2c.scl);
   }
 
+  const vlId = hasDef('vl53l0x') ? 'vl53l0x' : hasDef('auto_vl53l0x') ? 'auto_vl53l0x' : null;
   if (
-    hasDef('auto_vl53l0x') &&
+    vlId &&
     (/#include\s*[<"](?:Adafruit_VL53L0X\.h|VL53L0X\.h)[>"]|\bAdafruit_VL53L0X\b|\bVL53L0X\b/.test(src))
   ) {
     const vars = Array.from(src.matchAll(/(?:Adafruit_)?VL53L0X\s+([A-Za-z_]\w*)/g)).map((m) => m[1]);
     parts.push({
-      key: 'auto_vl53l0x',
-      defId: 'auto_vl53l0x',
+      key: vlId,
+      defId: vlId,
       pinBindings: [
         ['VCC', vccPin],
         ['GND', 'GND'],
@@ -1796,6 +1801,9 @@ const CANONICAL_SINGLETON_OBJECT_MODELS = new Set([
   'lcd_parallel',
   'oled_ssd1306',
   'bme280',
+  'bmp280',
+  'sht31',
+  'vl53l0x',
   'mpu6050',
   'tft_ili9341',
   'rfid_rc522',
@@ -2356,7 +2364,7 @@ const OFF_BREADBOARD_MODELS = new Set([
   'power_supply',
 ]);
 
-function isComponentTooWideForBreadboard(def: ComponentDefinition): boolean {
+export function isComponentTooWideForBreadboard(def: ComponentDefinition): boolean {
   return (
     OFF_BREADBOARD_MODELS.has(def.model) ||
     def.width >= 104 ||
@@ -2364,24 +2372,66 @@ function isComponentTooWideForBreadboard(def: ComponentDefinition): boolean {
   );
 }
 
-const BOARD_OBSTACLE_RECT: Rect2D = {
+export const BOARD_OBSTACLE_RECT: Rect2D = {
   x: BOARD_X - 8,
   y: BOARD_Y - 10,
   w: BOARD_W + 16,
   h: BOARD_H + 20,
 };
 
-const BREADBOARD_RECT: Rect2D = {
+export const BREADBOARD_RECT: Rect2D = {
   x: BB_ORIGIN_X,
   y: BB_ORIGIN_Y,
   w: BB_WIDTH,
   h: BB_HEIGHT,
 };
 
-function findFreeBenchSlot(
+function getCandidateBodyRectAt(
+  def: ComponentDefinition,
+  x: number,
+  y: number,
+  rotation = 0,
+  scale = 1
+): Rect2D {
+  const probe: PlacedComponent = {
+    instanceId: '_cand',
+    defId: def.id,
+    x,
+    y,
+    rotation,
+    scale,
+    params: def.params,
+    runtimeState: defaultRuntimeState(def.params),
+  };
+  return getComponentBodyRect(probe, def);
+}
+
+export function doesPlacementCollide(
+  def: ComponentDefinition,
+  x: number,
+  y: number,
+  placed: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  rotation = 0,
+  options?: { avoidBreadboard?: boolean; padding?: number }
+): boolean {
+  const pad = options?.padding ?? 6;
+  const candRect = getCandidateBodyRectAt(def, x, y, rotation);
+  if (rectsOverlap(candRect, BOARD_OBSTACLE_RECT, pad)) return true;
+  if (options?.avoidBreadboard && rectsOverlap(candRect, BREADBOARD_RECT, pad)) return true;
+  for (const c of placed) {
+    const cDef = definitions.find((d) => d.id === c.defId);
+    if (!cDef) continue;
+    if (rectsOverlap(candRect, getComponentBodyRect(c, cDef), pad)) return true;
+  }
+  return false;
+}
+
+export function findFreeBenchSlot(
   def: ComponentDefinition,
   placed: PlacedComponent[],
-  definitions: ComponentDefinition[]
+  definitions: ComponentDefinition[],
+  rotation = 0
 ): [number, number] {
   const existingRects: Rect2D[] = [BOARD_OBSTACLE_RECT, BREADBOARD_RECT];
   for (const c of placed) {
@@ -2390,42 +2440,116 @@ function findFreeBenchSlot(
     existingRects.push(getComponentBodyRect(c, cDef));
   }
 
-  // Try tidy 16px grid slots above the breadboard, then right of the breadboard, then below it
+  const probeRect0 = getCandidateBodyRectAt(def, 0, 0, rotation);
+  const effW = probeRect0.w;
+  const effH = probeRect0.h;
+  const rectOffX = probeRect0.x;
+  const rectOffY = probeRect0.y;
+
+  // Try tidy 16px grid slots above, right, and below the breadboard, then expanding shelves
   const zones: Array<{ xMin: number; xMax: number; yMin: number; yMax: number }> = [
-    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 160, yMin: 56, yMax: BB_ORIGIN_Y - 24 },
-    { xMin: BB_ORIGIN_X + BB_WIDTH + 28, xMax: BB_ORIGIN_X + BB_WIDTH + 340, yMin: 80, yMax: BB_ORIGIN_Y + BB_HEIGHT },
-    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 200, yMin: BB_ORIGIN_Y + BB_HEIGHT + 28, yMax: BB_ORIGIN_Y + BB_HEIGHT + 320 },
+    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 180, yMin: 56, yMax: BB_ORIGIN_Y - 18 },
+    { xMin: BB_ORIGIN_X + BB_WIDTH + 28, xMax: BB_ORIGIN_X + BB_WIDTH + 380, yMin: 64, yMax: BB_ORIGIN_Y + BB_HEIGHT + 24 },
+    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 260, yMin: BB_ORIGIN_Y + BB_HEIGHT + 28, yMax: BB_ORIGIN_Y + BB_HEIGHT + 340 },
+    { xMin: 40, xMax: BB_ORIGIN_X - 24, yMin: 48, yMax: BOARD_Y - 24 },
+    { xMin: 40, xMax: BB_ORIGIN_X - 24, yMin: BOARD_Y + BOARD_H + 28, yMax: BB_ORIGIN_Y + BB_HEIGHT + 340 },
+    { xMin: BB_ORIGIN_X, xMax: BB_ORIGIN_X + BB_WIDTH + 520, yMin: BB_ORIGIN_Y + BB_HEIGHT + 340, yMax: BB_ORIGIN_Y + BB_HEIGHT + 960 },
   ];
 
   for (const z of zones) {
-    for (let y = z.yMin; y + def.height <= z.yMax; y += 16) {
-      for (let x = z.xMin; x + def.width <= z.xMax; x += 16) {
-        const candRect: Rect2D = { x, y, w: def.width, h: def.height };
+    for (let y = z.yMin; y + effH <= z.yMax; y += 16) {
+      for (let x = z.xMin; x + effW <= z.xMax; x += 16) {
+        const candRect: Rect2D = { x: x + rectOffX, y: y + rectOffY, w: effW, h: effH };
         if (!existingRects.some((r) => rectsOverlap(candRect, r, 10))) {
           return [x, y];
         }
       }
     }
   }
-  return [BB_ORIGIN_X + BB_WIDTH + 36, BB_ORIGIN_Y];
+
+  // Unbounded right-side fallback guaranteed never to collide
+  let maxRight = BB_ORIGIN_X + BB_WIDTH + 48;
+  for (const r of existingRects) {
+    maxRight = Math.max(maxRight, r.x + r.w + 24);
+  }
+  return [Math.ceil(maxRight / 16) * 16 - rectOffX, BB_ORIGIN_Y - rectOffY];
 }
 
-function findNonOverlappingPlacement(
+export function findNonOverlappingPlacement(
   def: ComponentDefinition,
   placed: PlacedComponent[],
-  definitions: ComponentDefinition[]
+  definitions: ComponentDefinition[],
+  rotation = 0
 ): [number, number] {
   if (isComponentTooWideForBreadboard(def)) {
-    return findFreeBenchSlot(def, placed, definitions);
+    return findFreeBenchSlot(def, placed, definitions, rotation);
   }
-  const [bx, by] = findFreeBreadboardPlacement(def, placed, definitions);
-  const candRect: Rect2D = { x: bx, y: by, w: def.width, h: def.height };
-  const collides = placed.some((c) => {
-    const cDef = definitions.find((d) => d.id === c.defId);
-    return cDef ? rectsOverlap(candRect, getComponentBodyRect(c, cDef), 4) : false;
-  });
-  if (!collides) return [bx, by];
-  return findFreeBenchSlot(def, placed, definitions);
+  const bbPos = tryFindFreeBreadboardPlacement(def, placed, definitions, rotation);
+  if (
+    bbPos &&
+    !doesPlacementCollide(def, bbPos[0], bbPos[1], placed, definitions, rotation, { padding: 4 })
+  ) {
+    return bbPos;
+  }
+  return findFreeBenchSlot(def, placed, definitions, rotation);
+}
+
+export function resolveNonOverlappingPosition(
+  def: ComponentDefinition,
+  preferredX: number,
+  preferredY: number,
+  placed: PlacedComponent[],
+  definitions: ComponentDefinition[],
+  rotation = 0,
+  options?: { allowBreadboard?: boolean; gridPitch?: number }
+): [number, number] {
+  const avoidBreadboard = options?.allowBreadboard === false || isComponentTooWideForBreadboard(def);
+  const step = Math.max(8, options?.gridPitch ?? 16);
+
+  if (
+    !doesPlacementCollide(def, preferredX, preferredY, placed, definitions, rotation, {
+      avoidBreadboard,
+      padding: 6,
+    })
+  ) {
+    return [preferredX, preferredY];
+  }
+
+  // Search outward in spiral rings around the requested drop/paste point
+  for (let radius = 1; radius <= 16; radius++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.abs(dx) !== radius && Math.abs(dy) !== radius) continue;
+        let cx = preferredX + dx * step;
+        let cy = preferredY + dy * step;
+        if (!avoidBreadboard) {
+          const probe: PlacedComponent = {
+            instanceId: '_spiral',
+            defId: def.id,
+            x: cx,
+            y: cy,
+            rotation,
+            params: def.params,
+            runtimeState: defaultRuntimeState(def.params),
+          };
+          const snapped = snapComponentToBreadboardGrid(probe, def, 12, step);
+          cx = snapped.x;
+          cy = snapped.y;
+        }
+        if (cx < 8 || cy < 16) continue;
+        if (
+          !doesPlacementCollide(def, cx, cy, placed, definitions, rotation, {
+            avoidBreadboard,
+            padding: 6,
+          })
+        ) {
+          return [cx, cy];
+        }
+      }
+    }
+  }
+
+  return findNonOverlappingPlacement(def, placed, definitions, rotation);
 }
 
 function stableSyncSlug(raw: string): string {
@@ -2685,15 +2809,23 @@ export function autoArrangeWorkspace(
     return areaA - areaB;
   });
 
-  // Track old pin holes so hole-connected wires move with their component pins!
+  // Track old pin holes AND uniquely occupied strips so hole- or strip-connected wires move with their component pins!
   const oldPinHoleRef = new Map<string, string>();
+  const oldStripPins = new Map<string, Array<{ instanceId: string; pinName: string }>>();
   for (const comp of components) {
     const def = defById.get(comp.defId);
     if (!def) continue;
     for (const p of def.pins) {
       const [px, py] = getRotatedComponentPinPos(comp, def, p.name);
       const hole = findNearestBreadboardHole(px, py, 6);
-      if (hole) oldPinHoleRef.set(`${comp.instanceId}:${p.name}`, hole.ref);
+      if (hole) {
+        oldPinHoleRef.set(`${comp.instanceId}:${p.name}`, hole.ref);
+        if (!hole.stripId.startsWith('bb_rail_')) {
+          const list = oldStripPins.get(hole.stripId) ?? [];
+          list.push({ instanceId: comp.instanceId, pinName: p.name });
+          oldStripPins.set(hole.stripId, list);
+        }
+      }
     }
   }
 
@@ -2707,7 +2839,8 @@ export function autoArrangeWorkspace(
       positionById.set(comp.instanceId, comp);
       continue;
     }
-    const [nx, ny] = findNonOverlappingPlacement(def, arranged, definitions);
+    const rot = comp.rotation ?? 0;
+    const [nx, ny] = findNonOverlappingPlacement(def, arranged, definitions, rot);
     const nextComp: PlacedComponent = {
       ...comp,
       x: nx,
@@ -2717,29 +2850,61 @@ export function autoArrangeWorkspace(
     positionById.set(comp.instanceId, nextComp);
   }
 
-  // Remap wires whose endpoints sat on old component holes -> new pin holes (or direct pin ref)
+  // Remap wires whose endpoints sat on old component holes or uniquely-bound breadboard strips
+  const finalComps = components.map((orig) => positionById.get(orig.instanceId) ?? orig);
+  const blockedNewHoles = getBlockedHoleRefs(finalComps, definitions);
   const holeRemap = new Map<string, string>();
+  const stripRemap = new Map<string, string>();
+
   for (const comp of arranged) {
     const def = defById.get(comp.defId);
     if (!def) continue;
     for (const p of def.pins) {
-      const oldHole = oldPinHoleRef.get(`${comp.instanceId}:${p.name}`);
-      if (!oldHole) continue;
+      const oldHoleRef = oldPinHoleRef.get(`${comp.instanceId}:${p.name}`);
+      if (!oldHoleRef) continue;
       const [npx, npy] = getRotatedComponentPinPos(comp, def, p.name);
       const newHole = findNearestBreadboardHole(npx, npy, 6);
-      holeRemap.set(oldHole, newHole ? newHole.ref : `${comp.instanceId}:${p.name}`);
+      const directTarget = newHole ? newHole.ref : `${comp.instanceId}:${p.name}`;
+      if (!holeRemap.has(oldHoleRef)) {
+        holeRemap.set(oldHoleRef, directTarget);
+      }
+      const oldHoleObj = getHoleByRef(oldHoleRef);
+      if (oldHoleObj && !oldHoleObj.stripId.startsWith('bb_rail_')) {
+        const occupants = oldStripPins.get(oldHoleObj.stripId) ?? [];
+        if (occupants.length === 1 && !stripRemap.has(oldHoleObj.stripId)) {
+          if (newHole) {
+            const openOnStrip = findOpenHoleOnStrip(newHole.ref, blockedNewHoles, true);
+            if (openOnStrip) blockedNewHoles.add(openOnStrip.ref);
+            stripRemap.set(oldHoleObj.stripId, openOnStrip ? openOnStrip.ref : newHole.ref);
+          } else {
+            stripRemap.set(oldHoleObj.stripId, `${comp.instanceId}:${p.name}`);
+          }
+        }
+      }
     }
   }
 
+  const resolveMovedEndpoint = (ref: string): string => {
+    const exact = holeRemap.get(ref);
+    if (exact) return exact;
+    if (ref.startsWith('bb:')) {
+      const h = getHoleByRef(ref);
+      if (h) {
+        const stripTarget = stripRemap.get(h.stripId);
+        if (stripTarget) return stripTarget;
+      }
+    }
+    return ref;
+  };
+
   const remappedWires = wires.map((w) => ({
     ...w,
-    fromRef: holeRemap.get(w.fromRef) ?? w.fromRef,
-    toRef: holeRemap.get(w.toRef) ?? w.toRef,
+    fromRef: resolveMovedEndpoint(w.fromRef),
+    toRef: resolveMovedEndpoint(w.toRef),
     autoRoute: true,
     waypoints: undefined,
   }));
 
-  const finalComps = components.map((orig) => positionById.get(orig.instanceId) ?? orig);
   const routeMap = computeAllAutoWireRoutes(remappedWires, board, finalComps, definitions);
   const routedWires = remappedWires.map((w) => {
     const pts = routeMap.get(w.id);

@@ -3630,6 +3630,9 @@ export function buildComponent3D(
     }
 
     case 'bme280':
+    case 'bmp280':
+    case 'sht31':
+    case 'vl53l0x':
     case 'bh1750':
     case 'mpu6050': {
       addComponentLeads(group, def, 0.34, 0.032, pinSink, {
@@ -3638,7 +3641,17 @@ export function buildComponent3D(
         pcbEdgeZ: d3 * 0.36,
       });
       const pcbColor =
-        def.model === 'bme280' ? 0x7e22ce : def.model === 'bh1750' ? 0x0369a1 : 0x1d4ed8;
+        def.model === 'bme280'
+          ? 0x7e22ce
+          : def.model === 'bmp280'
+          ? 0x6d28d9
+          : def.model === 'sht31'
+          ? 0x4f46e5
+          : def.model === 'vl53l0x'
+          ? 0x0f172a
+          : def.model === 'bh1750'
+          ? 0x0369a1
+          : 0x1d4ed8;
       const pcb = new THREE.Mesh(
         new RoundedBoxGeometry(w3 * 0.9, 0.16, d3 * 0.74, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: pcbColor, roughness: 0.36 })
@@ -3647,10 +3660,38 @@ export function buildComponent3D(
       pcb.castShadow = true;
       group.add(pcb);
 
-      if (def.model === 'bme280') {
+      if (def.model === 'bme280' || def.model === 'bmp280') {
         const lid = new THREE.Mesh(new RoundedBoxGeometry(0.68, 0.22, 0.68, 1, 0.02), silverMetalMat);
         lid.position.set(0, 0.54, -0.1);
-        group.add(lid);
+        const portHole = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.04, 12), blackPlasticMat);
+        portHole.position.set(0, 0.65, -0.1);
+        group.add(lid, portHole);
+      } else if (def.model === 'sht31') {
+        const ptfeCap = new THREE.Mesh(
+          new RoundedBoxGeometry(0.76, 0.2, 0.66, 1, 0.02),
+          new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.25 })
+        );
+        ptfeCap.position.set(0, 0.53, -0.1);
+        const windowMesh = new THREE.Mesh(
+          new THREE.BoxGeometry(0.38, 0.05, 0.32),
+          new THREE.MeshStandardMaterial({ color: 0x38bdf8, roughness: 0.2 })
+        );
+        windowMesh.position.set(0, 0.63, -0.1);
+        group.add(ptfeCap, windowMesh);
+      } else if (def.model === 'vl53l0x') {
+        const housing = new THREE.Mesh(new RoundedBoxGeometry(0.95, 0.24, 0.52, 1, 0.02), blackPlasticMat);
+        housing.position.set(0, 0.55, -0.1);
+        const emitter = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.11, 0.11, 0.06, 14),
+          new THREE.MeshStandardMaterial({ color: 0xf43f5e, emissive: new THREE.Color(0xf43f5e), emissiveIntensity: 0.9 })
+        );
+        emitter.position.set(-0.22, 0.67, -0.1);
+        const spadLens = new THREE.Mesh(
+          new THREE.CylinderGeometry(0.14, 0.14, 0.06, 14),
+          new THREE.MeshPhysicalMaterial({ color: 0x090d16, roughness: 0.1, clearcoat: 1 })
+        );
+        spadLens.position.set(0.22, 0.67, -0.1);
+        group.add(housing, emitter, spadLens);
       } else if (def.model === 'bh1750') {
         const dome = new THREE.Mesh(
           new THREE.CylinderGeometry(0.55, 0.6, 0.38, 20),
@@ -3661,12 +3702,23 @@ export function buildComponent3D(
       } else {
         const qfn = new THREE.Mesh(new RoundedBoxGeometry(0.65, 0.14, 0.65, 1, 0.015), blackPlasticMat);
         qfn.position.set(0, 0.5, -0.1);
-        const led = new THREE.Mesh(
-          new THREE.BoxGeometry(0.16, 0.1, 0.12),
-          new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: new THREE.Color(0x22c55e), emissiveIntensity: 1.2 })
-        );
+        const ledMat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: new THREE.Color(0x22c55e), emissiveIntensity: 1.2 });
+        const led = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.1, 0.12), ledMat);
         led.position.set(w3 * 0.28, 0.48, -0.2);
-        group.add(qfn, led);
+        const tiltDotMat = new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: new THREE.Color(0x38bdf8), emissiveIntensity: 1.4 });
+        const tiltDot = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 10), tiltDotMat);
+        tiltDot.position.set(0, 0.6, -0.1);
+        group.add(qfn, led, tiltDot);
+        updateFn = (nextComp) => {
+          const ax = Number(nextComp.runtimeState.accelX ?? nextComp.params.accelX ?? 0);
+          const ay = Number(nextComp.runtimeState.accelY ?? nextComp.params.accelY ?? 0);
+          tiltDot.position.set(
+            THREE.MathUtils.clamp(ax * 0.24, -0.24, 0.24),
+            0.6,
+            -0.1 + THREE.MathUtils.clamp(-ay * 0.24, -0.24, 0.24)
+          );
+          ledMat.emissiveIntensity = nextComp.runtimeState.currentMa > 0 ? 2.0 : 0.4;
+        };
       }
       tagInteractive(group, 'select');
       break;

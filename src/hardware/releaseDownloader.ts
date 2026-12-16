@@ -438,8 +438,13 @@ export async function saveOrShareExportedBlob(opts: {
   const a = document.createElement('a');
   a.href = url;
   a.download = opts.fileName;
+  a.style.display = 'none';
+  document.body.appendChild(a);
   a.click();
-  URL.revokeObjectURL(url);
+  document.body.removeChild(a);
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, 1500);
   return { ok: true, publicPath: opts.fileName };
 }
 

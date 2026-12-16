@@ -778,15 +778,19 @@ export class ArduinoVM {
   } {
     const comps = this.bridge.getComponents();
     if (addr === 0x76 || addr === 0x77) {
-      const c = comps.find((x) => x.defId === 'bme280' || x.defId === 'auto_bmp280');
-      return { deviceName: c?.defId === 'auto_bmp280' ? 'BMP280' : 'BME280', comp: c, ack: Boolean(c) || comps.length === 0 };
+      const c = comps.find((x) => x.defId === 'bme280' || x.defId === 'bmp280' || x.defId === 'auto_bmp280');
+      return {
+        deviceName: c?.defId === 'bmp280' || c?.defId === 'auto_bmp280' ? 'BMP280' : 'BME280',
+        comp: c,
+        ack: Boolean(c) || comps.length === 0,
+      };
     }
     if (addr === 0x44 || addr === 0x45) {
-      const c = comps.find((x) => x.defId === 'auto_sht31');
+      const c = comps.find((x) => x.defId === 'sht31' || x.defId === 'auto_sht31');
       return { deviceName: 'SHT31 Temp/Hum', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x29) {
-      const c = comps.find((x) => x.defId === 'auto_vl53l0x');
+      const c = comps.find((x) => x.defId === 'vl53l0x' || x.defId === 'auto_vl53l0x');
       return { deviceName: 'VL53L0X ToF', comp: c, ack: Boolean(c) || comps.length === 0 };
     }
     if (addr === 0x68 || addr === 0x69) {
@@ -832,8 +836,26 @@ export class ArduinoVM {
       for (let i = 0; i < count; i++) out.push(bytes[i % 2]);
       return out;
     }
+    if (addr === 0x44 || addr === 0x45) {
+      const sht = comps.find((c) => c.defId === 'sht31' || c.defId === 'auto_sht31');
+      const tempC = Number(sht?.runtimeState.temperatureC ?? sht?.params.temperatureC ?? 26.8);
+      const humPct = Number(sht?.runtimeState.humidityPct ?? sht?.params.humidityPct ?? 62);
+      const rawT = Math.max(0, Math.min(65535, Math.round(((tempC + 45) / 175) * 65535)));
+      const rawH = Math.max(0, Math.min(65535, Math.round((humPct / 100) * 65535)));
+      const bytes = [(rawT >> 8) & 0xff, rawT & 0xff, 0x00, (rawH >> 8) & 0xff, rawH & 0xff, 0x00];
+      for (let i = 0; i < count; i++) out.push(bytes[i % bytes.length]);
+      return out;
+    }
+    if (addr === 0x29) {
+      const tof = comps.find((c) => c.defId === 'vl53l0x' || c.defId === 'auto_vl53l0x');
+      const distMm = Math.max(0, Math.min(4000, Math.round(Number(tof?.runtimeState.distanceCm ?? tof?.params.distanceCm ?? 35) * 10)));
+      const bytes = [(distMm >> 8) & 0xff, distMm & 0xff];
+      for (let i = 0; i < count; i++) out.push(bytes[i % 2]);
+      return out;
+    }
     if (addr === 0x76 || addr === 0x77) {
-      const bme = comps.find((c) => c.defId === 'bme280');
+      const bme = comps.find((c) => c.defId === 'bme280' || c.defId === 'bmp280' || c.defId === 'auto_bmp280');
+      const chipId = bme?.defId === 'bmp280' || bme?.defId === 'auto_bmp280' ? 0x58 : 0x60;
       const tempC = Number(bme?.runtimeState.temperatureC ?? bme?.params.temperatureC ?? 27.5);
       const humPct = Number(bme?.runtimeState.humidityPct ?? bme?.params.humidityPct ?? 58);
       const pressHpa = Number(bme?.runtimeState.pressureHpa ?? bme?.params.pressureHpa ?? 1013.2);
@@ -842,7 +864,7 @@ export class ArduinoVM {
       const rawH = Math.max(0, Math.round(humPct * 512)) & 0xffff;
       for (let i = 0; i < count; i++) {
         const reg = (startReg + i) & 0xff;
-        if (reg === 0xd0) out.push(0x60); // CHIP_ID
+        if (reg === 0xd0) out.push(chipId); // CHIP_ID
         else if (reg === 0xf3) out.push(0x00); // STATUS
         else if (reg === 0xf7) out.push((rawP >> 12) & 0xff);
         else if (reg === 0xf8) out.push((rawP >> 4) & 0xff);
@@ -878,31 +900,31 @@ export class ArduinoVM {
         return out;
       }
       const tempC = Number(mpu?.runtimeState.temperatureC ?? mpu?.params.temperatureC ?? 28.4);
-      const ax =
-        this.btInputOverrides.accelX !== undefined
-          ? Math.round(this.btInputOverrides.accelX * 16384)
-          : Math.round(Math.sin(this.simTimeMs / 650) * 2400);
-      const ay =
-        this.btInputOverrides.accelY !== undefined
-          ? Math.round(this.btInputOverrides.accelY * 16384)
-          : Math.round(Math.cos(this.simTimeMs / 750) * 1800);
-      const az =
-        this.btInputOverrides.accelZ !== undefined
-          ? Math.round(this.btInputOverrides.accelZ * 16384)
-          : 16384;
+      const axG =
+        this.btInputOverrides.accelX ??
+        (mpu?.runtimeState.accelX !== undefined ? Number(mpu.runtimeState.accelX) : Number(mpu?.params.accelX ?? 0));
+      const ayG =
+        this.btInputOverrides.accelY ??
+        (mpu?.runtimeState.accelY !== undefined ? Number(mpu.runtimeState.accelY) : Number(mpu?.params.accelY ?? 0));
+      const azG =
+        this.btInputOverrides.accelZ ??
+        (mpu?.runtimeState.accelZ !== undefined ? Number(mpu.runtimeState.accelZ) : Number(mpu?.params.accelZ ?? 1));
+      const gxDps =
+        this.btInputOverrides.gyroX ??
+        (mpu?.runtimeState.gyroX !== undefined ? Number(mpu.runtimeState.gyroX) : Number(mpu?.params.gyroX ?? 0));
+      const gyDps =
+        this.btInputOverrides.gyroY ??
+        (mpu?.runtimeState.gyroY !== undefined ? Number(mpu.runtimeState.gyroY) : Number(mpu?.params.gyroY ?? 0));
+      const gzDps =
+        this.btInputOverrides.gyroZ ??
+        (mpu?.runtimeState.gyroZ !== undefined ? Number(mpu.runtimeState.gyroZ) : Number(mpu?.params.gyroZ ?? 0));
+      const ax = Math.round(axG * 16384);
+      const ay = Math.round(ayG * 16384);
+      const az = Math.round(azG * 16384);
       const rawT = Math.round((tempC - 36.53) * 340);
-      const gx =
-        this.btInputOverrides.gyroX !== undefined
-          ? Math.round(this.btInputOverrides.gyroX * 131)
-          : Math.round(Math.cos(this.simTimeMs / 500) * 420);
-      const gy =
-        this.btInputOverrides.gyroY !== undefined
-          ? Math.round(this.btInputOverrides.gyroY * 131)
-          : Math.round(Math.sin(this.simTimeMs / 550) * 310);
-      const gz =
-        this.btInputOverrides.gyroZ !== undefined
-          ? Math.round(this.btInputOverrides.gyroZ * 131)
-          : Math.round(Math.sin(this.simTimeMs / 900) * 140);
+      const gx = Math.round(gxDps * 131);
+      const gy = Math.round(gyDps * 131);
+      const gz = Math.round(gzDps * 131);
       const regs16: Record<number, number> = {
         0x3b: ax,
         0x3d: ay,
@@ -1283,10 +1305,19 @@ export class ArduinoVM {
         obj.meta.speed = this.makeObj('TinyGPSSpeed', []);
         obj.meta.time = this.makeObj('TinyGPSTime', []);
       }
-      target.set(node.name, obj);
-    } else {
-      target.set(node.name, baseType === 'String' ? '' : 0);
-    }
+        target.set(node.name, obj);
+      } else if (baseType === 'sensors_event_t') {
+        target.set(node.name, {
+          acceleration: { x: 0, y: 0, z: 9.81 },
+          gyro: { x: 0, y: 0, z: 0 },
+          magnetic: { x: 0, y: 0, z: 0 },
+          temperature: 28.4,
+          pressure: 1013.2,
+          relative_humidity: 58,
+        });
+      } else {
+        target.set(node.name, baseType === 'String' ? '' : 0);
+      }
   }
 
   private *execStmt(node: ASTNode, scopes: Map<string, unknown>[]): Generator<void, void, unknown> {
@@ -4095,6 +4126,47 @@ export class ArduinoVM {
         }
         if (method === 'getEvent') {
           const rx = this.readVirtualI2cRegisters(0x68, 0x3b, 14);
+          const axG =
+            this.btInputOverrides.accelX ??
+            Number(mpu?.runtimeState.accelX ?? mpu?.params.accelX ?? 0);
+          const ayG =
+            this.btInputOverrides.accelY ??
+            Number(mpu?.runtimeState.accelY ?? mpu?.params.accelY ?? 0);
+          const azG =
+            this.btInputOverrides.accelZ ??
+            Number(mpu?.runtimeState.accelZ ?? mpu?.params.accelZ ?? 1);
+          const gxDps =
+            this.btInputOverrides.gyroX ??
+            Number(mpu?.runtimeState.gyroX ?? mpu?.params.gyroX ?? 0);
+          const gyDps =
+            this.btInputOverrides.gyroY ??
+            Number(mpu?.runtimeState.gyroY ?? mpu?.params.gyroY ?? 0);
+          const gzDps =
+            this.btInputOverrides.gyroZ ??
+            Number(mpu?.runtimeState.gyroZ ?? mpu?.params.gyroZ ?? 0);
+          const tempC = Number(mpu?.runtimeState.temperatureC ?? mpu?.params.temperatureC ?? 28.4);
+
+          const aEv = args[0] as Record<string, unknown> | undefined;
+          if (aEv && typeof aEv === 'object') {
+            aEv.acceleration = {
+              x: Number((axG * 9.80665).toFixed(3)),
+              y: Number((ayG * 9.80665).toFixed(3)),
+              z: Number((azG * 9.80665).toFixed(3)),
+            };
+          }
+          const gEv = args[1] as Record<string, unknown> | undefined;
+          if (gEv && typeof gEv === 'object') {
+            gEv.gyro = {
+              x: Number(((gxDps * Math.PI) / 180).toFixed(4)),
+              y: Number(((gyDps * Math.PI) / 180).toFixed(4)),
+              z: Number(((gzDps * Math.PI) / 180).toFixed(4)),
+            };
+          }
+          const tEv = args[2] as Record<string, unknown> | undefined;
+          if (tEv && typeof tEv === 'object') {
+            tEv.temperature = Number(tempC.toFixed(2));
+          }
+
           this.emitBusFrame({
             protocol: 'I2C',
             direction: 'R',
@@ -4106,7 +4178,7 @@ export class ArduinoVM {
             rxBytes: rx,
             ack: true,
             clockHz: 400000,
-            summary: 'Burst read 14B Accel/Temp/Gyro',
+            summary: `Burst read 14B (${axG.toFixed(2)}g, ${ayG.toFixed(2)}g, ${azG.toFixed(2)}g)`,
           });
           return 1;
         }
@@ -4846,30 +4918,165 @@ export class ArduinoVM {
         return 0;
       }
       case 'Adafruit_BMP280': {
-        const bmp = this.bridge.getComponents().find((c) => c.defId === 'auto_bmp280' || c.defId === 'bme280');
-        if (method === 'begin') return true;
-        if (method === 'readTemperature') return bmp?.runtimeState.temperatureC ?? bmp?.params.temperatureC ?? 27.2;
-        if (method === 'readPressure') return (bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2) * 100;
+        const bmp = this.bridge
+          .getComponents()
+          .find((c) => c.defId === 'bmp280' || c.defId === 'auto_bmp280' || c.defId === 'bme280');
+        const ack = Boolean(bmp) || this.bridge.getComponents().length === 0;
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BMP280',
+            registerHex: '0xD0',
+            registerName: 'CHIP_ID',
+            txBytes: [0xd0],
+            rxBytes: ack ? [0x58] : [],
+            ack,
+            clockHz: 400000,
+            summary: ack ? 'Chip ID = 0x58 (BMP280 ready)' : 'NACK (No BMP280)',
+          });
+          return ack;
+        }
+        if (method === 'readTemperature') {
+          const tempC = Number(bmp?.runtimeState.temperatureC ?? bmp?.params.temperatureC ?? 27.2);
+          const rx = this.readVirtualI2cRegisters(0x76, 0xfa, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BMP280',
+            registerHex: '0xFA',
+            registerName: 'TEMP_MSB..XLSB',
+            txBytes: [0xfa],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Temp = ${tempC.toFixed(2)} °C`,
+          });
+          return tempC;
+        }
+        if (method === 'readPressure') {
+          const hpa = Number(bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2);
+          const rx = this.readVirtualI2cRegisters(0x76, 0xf7, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x76',
+            deviceName: 'BMP280',
+            registerHex: '0xF7',
+            registerName: 'PRESS_MSB..XLSB',
+            txBytes: [0xf7],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Pressure = ${hpa.toFixed(1)} hPa`,
+          });
+          return hpa * 100;
+        }
         if (method === 'readAltitude') {
           const p = bmp?.runtimeState.pressureHpa ?? bmp?.params.pressureHpa ?? 1013.2;
-          return Math.round((44330 * (1 - Math.pow(p / 1013.25, 0.1903))) * 10) / 10;
+          return Math.round(44330 * (1 - Math.pow(p / 1013.25, 0.1903)) * 10) / 10;
         }
         return 0;
       }
       case 'Adafruit_SHT31': {
-        const sht = this.bridge.getComponents().find(
-          (c) => c.defId === 'auto_sht31' || c.defId === 'dht11' || c.defId === 'dht22' || c.defId === 'bme280'
-        );
-        if (method === 'begin') return true;
-        if (method === 'readTemperature') return sht?.runtimeState.temperatureC ?? sht?.params.temperatureC ?? 26.8;
-        if (method === 'readHumidity') return sht?.runtimeState.humidityPct ?? sht?.params.humidityPct ?? 62.0;
+        const sht = this.bridge
+          .getComponents()
+          .find((c) => c.defId === 'sht31' || c.defId === 'auto_sht31' || c.defId === 'dht11' || c.defId === 'dht22' || c.defId === 'bme280');
+        const ack = Boolean(sht) || this.bridge.getComponents().length === 0;
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'W',
+            addressHex: '0x44',
+            deviceName: 'SHT31 Temp/Hum',
+            registerHex: '0x30',
+            registerName: 'SOFT_RESET',
+            txBytes: [0x30, 0xa2],
+            rxBytes: [],
+            ack,
+            clockHz: 400000,
+            summary: ack ? 'SHT31 Ready @ 0x44' : 'NACK (No SHT31)',
+          });
+          return ack;
+        }
+        if (method === 'readTemperature') {
+          const tempC = Number(sht?.runtimeState.temperatureC ?? sht?.params.temperatureC ?? 26.8);
+          const rx = this.readVirtualI2cRegisters(0x44, 0x00, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x44',
+            deviceName: 'SHT31 Temp/Hum',
+            registerHex: '0x2C',
+            registerName: 'MEAS_HIGH_REP',
+            txBytes: [0x2c, 0x06],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Temp = ${tempC.toFixed(2)} °C`,
+          });
+          return tempC;
+        }
+        if (method === 'readHumidity') {
+          const hum = Number(sht?.runtimeState.humidityPct ?? sht?.params.humidityPct ?? 62.0);
+          const rx = this.readVirtualI2cRegisters(0x44, 0x03, 3);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x44',
+            deviceName: 'SHT31 Temp/Hum',
+            registerHex: '0x2C',
+            registerName: 'HUM_READ',
+            txBytes: [0x2c, 0x06],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `Humidity = ${hum.toFixed(1)} %`,
+          });
+          return hum;
+        }
         return 0;
       }
       case 'Adafruit_VL53L0X': {
-        const tof = this.bridge.getComponents().find((c) => c.defId === 'auto_vl53l0x' || c.defId === 'hcsr04');
-        if (method === 'begin') return true;
+        const tof = this.bridge
+          .getComponents()
+          .find((c) => c.defId === 'vl53l0x' || c.defId === 'auto_vl53l0x' || c.defId === 'hcsr04');
+        const ack = Boolean(tof) || this.bridge.getComponents().length === 0;
+        if (method === 'begin') {
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x29',
+            deviceName: 'VL53L0X ToF',
+            registerHex: '0xC0',
+            registerName: 'MODEL_ID',
+            txBytes: [0xc0],
+            rxBytes: ack ? [0xee] : [],
+            ack,
+            clockHz: 400000,
+            summary: ack ? 'VL53L0X ToF ID=0xEE Ready' : 'NACK (No VL53L0X)',
+          });
+          return ack;
+        }
         if (method === 'readRange' || method === 'rangingTest') {
-          return Math.round((tof?.runtimeState.distanceCm ?? tof?.params.distanceCm ?? 35) * 10);
+          const mm = Math.round((tof?.runtimeState.distanceCm ?? tof?.params.distanceCm ?? 35) * 10);
+          const rx = this.readVirtualI2cRegisters(0x29, 0x1e, 2);
+          this.emitBusFrame({
+            protocol: 'I2C',
+            direction: 'R',
+            addressHex: '0x29',
+            deviceName: 'VL53L0X ToF',
+            registerHex: '0x1E',
+            registerName: 'RESULT_RANGE_MM',
+            txBytes: [0x1e],
+            rxBytes: rx,
+            ack: true,
+            clockHz: 400000,
+            summary: `ToF Range = ${mm} mm`,
+          });
+          return mm;
         }
         return 0;
       }

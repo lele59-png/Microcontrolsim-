@@ -65,6 +65,9 @@ const MODEL_PREFIX_MAP: Record<string, string> = {
   gsm_sim800l: 'GSM',
   lora_sx1278: 'LORA',
   battery_lipo: 'LIPO',
+  bmp280: 'BMP',
+  sht31: 'SHT',
+  vl53l0x: 'TOF',
 };
 
 export function getComponentLabelPrefix(def?: ComponentDefinition | null): string {

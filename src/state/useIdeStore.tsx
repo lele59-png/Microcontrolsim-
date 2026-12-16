@@ -109,6 +109,7 @@ import {
   requestAndRegisterUsbSerialPort,
   requestUsbSerialPort,
   runUsbDriverActionViaElectron,
+  safeOpenWebSerialPort,
   sanitizeSketchFolderName,
   subscribeCompileProgress,
   subscribeCoreInstallProgress,
@@ -123,7 +124,6 @@ import { getElectronOllama, type OllamaStatus } from '../hardware/ollamaClient';
 import { ArduinoVM, type WirelessSimEvent } from '../sim/arduinoVm';
 import {
   findBestBreadboardSnap,
-  findFreeBreadboardPlacement,
   getBoardPins,
   getRotatedComponentPinPos,
   snapComponentToBreadboardGrid,
@@ -137,7 +137,10 @@ import {
   computeCircuitFingerprint,
   connectMatchingLabeledComponents,
   detectBoardFromCode,
+  doesPlacementCollide,
+  findNonOverlappingPlacement,
   pruneUnusedAutoComponents,
+  resolveNonOverlappingPosition,
   synthesizeCircuit,
   type DetectedHardwareSummary,
   type UncertainConnectionItem,
@@ -1248,6 +1251,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const lastLabelSyncKeyRef = useRef<string>('');
   const activeUsbPortRef = useRef<WebSerialPortLike | null>(null);
   const monitorPortRef = useRef<WebSerialPortLike | null>(null);
+  const monitorReaderRef = useRef<ReadableStreamDefaultReader<Uint8Array> | null>(null);
   const nativeMonitorPortRef = useRef<string | null>(null);
   const monitorCancelRef = useRef(false);
   const usbRxPartialRef = useRef<{ lineId: string | null; buf: string }>({
@@ -3456,6 +3460,17 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       nativeMonitorPortRef.current = null;
       await es?.monitorClose?.().catch(() => undefined);
     }
+    if (monitorReaderRef.current) {
+      const r = monitorReaderRef.current;
+      monitorReaderRef.current = null;
+      await r.cancel().catch(() => undefined);
+      try {
+        r.releaseLock();
+      } catch {
+        // ignore if already released
+      }
+      await new Promise((res) => window.setTimeout(res, 30));
+    }
     if (monitorPortRef.current) {
       await monitorPortRef.current.close().catch(() => undefined);
       monitorPortRef.current = null;
@@ -3569,7 +3584,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }));
       }
 
-      await port.open({ baudRate: baud });
+      await safeOpenWebSerialPort(port, baud);
       await port
         .setSignals?.({ dataTerminalReady: true, requestToSend: false })
         .catch(() => undefined);
@@ -3592,6 +3607,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (port.readable) {
         const reader = port.readable.getReader();
+        monitorReaderRef.current = reader;
         const decoder = new TextDecoder();
         void (async () => {
           try {
@@ -3613,7 +3629,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               }));
             }
           } finally {
-            reader.releaseLock();
+            if (monitorReaderRef.current === reader) {
+              monitorReaderRef.current = null;
+            }
+            try {
+              reader.releaseLock();
+            } catch {
+              // ignore
+            }
           }
         })();
       }
@@ -4520,8 +4543,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (options?.worldX !== undefined && options?.worldY !== undefined) {
             const rawX = options.worldX - def.width / 2;
             const rawY = options.worldY - def.height / 2;
-            x = rawX;
-            y = rawY;
+            let candX = rawX;
+            let candY = rawY;
             if (options.snapToBreadboard !== false) {
               const candidate: PlacedComponent = {
                 instanceId: newId,
@@ -4533,11 +4556,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 runtimeState: defaultRuntimeState(def.params),
               };
               const snap = snapComponentToBreadboardGrid(candidate, def, 28, options.gridPitch);
-              x = snap.x;
-              y = snap.y;
+              candX = snap.x;
+              candY = snap.y;
             }
+            [x, y] = resolveNonOverlappingPosition(
+              def,
+              candX,
+              candY,
+              s.components,
+              s.definitions,
+              0,
+              {
+                allowBreadboard: options.snapToBreadboard !== false,
+                gridPitch: options.gridPitch,
+              }
+            );
           } else {
-            [x, y] = findFreeBreadboardPlacement(def, s.components, s.definitions);
+            [x, y] = findNonOverlappingPlacement(def, s.components, s.definitions, 0);
           }
           const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const comp: PlacedComponent = {
@@ -4647,10 +4682,20 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setState((s) => {
           const def = s.definitions.find((d) => d.id === clip.defId);
           const onBreadboard = def ? Boolean(findBestBreadboardSnap(clip, def, 6)) : false;
-          const [px, py] =
-            def && onBreadboard
-              ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
-              : [clip.x + 32, clip.y + 32];
+          const rot = clip.rotation ?? 0;
+          const [px, py] = def
+            ? onBreadboard
+              ? findNonOverlappingPlacement(def, s.components, s.definitions, rot)
+              : resolveNonOverlappingPosition(
+                  def,
+                  clip.x + 32,
+                  clip.y + 32,
+                  s.components,
+                  s.definitions,
+                  rot,
+                  { allowBreadboard: false }
+                )
+            : [clip.x + 32, clip.y + 32];
           const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const pasted: PlacedComponent = {
             ...clip,
@@ -4705,6 +4750,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const newId = `comp_${clip.defId}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
         setState((s) => {
           const def = s.definitions.find((d) => d.id === clip.defId);
+          const rot = clip.rotation ?? 0;
           let px: number;
           let py: number;
           if (worldX !== undefined && worldY !== undefined && def) {
@@ -4715,19 +4761,34 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               instanceId: newId,
               x: rawX,
               y: rawY,
-              rotation: clip.rotation ?? 0,
+              rotation: rot,
               params: { ...clip.params },
               runtimeState: defaultRuntimeState(clip.params),
             };
             const snap = snapComponentToBreadboardGrid(candidate, def, 28);
-            px = snap.x;
-            py = snap.y;
+            [px, py] = resolveNonOverlappingPosition(
+              def,
+              snap.x,
+              snap.y,
+              s.components,
+              s.definitions,
+              rot
+            );
           } else {
             const onBreadboard = def ? Boolean(findBestBreadboardSnap(clip, def, 6)) : false;
-            [px, py] =
-              def && onBreadboard
-                ? findFreeBreadboardPlacement(def, s.components, s.definitions, clip.rotation ?? 0)
-                : [clip.x + 32, clip.y + 32];
+            [px, py] = def
+              ? onBreadboard
+                ? findNonOverlappingPlacement(def, s.components, s.definitions, rot)
+                : resolveNonOverlappingPosition(
+                    def,
+                    clip.x + 32,
+                    clip.y + 32,
+                    s.components,
+                    s.definitions,
+                    rot,
+                    { allowBreadboard: false }
+                  )
+              : [clip.x + 32, clip.y + 32];
           }
           const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const pasted: PlacedComponent = {
@@ -4786,10 +4847,20 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!target) return s;
           const def = s.definitions.find((d) => d.id === target.defId);
           const onBreadboard = def ? Boolean(findBestBreadboardSnap(target, def, 6)) : false;
-          const [cx, cy] =
-            def && onBreadboard
-              ? findFreeBreadboardPlacement(def, s.components, s.definitions, target.rotation ?? 0)
-              : [target.x + 32, target.y + 32];
+          const rot = target.rotation ?? 0;
+          const [cx, cy] = def
+            ? onBreadboard
+              ? findNonOverlappingPlacement(def, s.components, s.definitions, rot)
+              : resolveNonOverlappingPosition(
+                  def,
+                  target.x + 32,
+                  target.y + 32,
+                  s.components,
+                  s.definitions,
+                  rot,
+                  { allowBreadboard: false }
+                )
+            : [target.x + 32, target.y + 32];
           const autoLabel = getNextAutoLabel(def, s.components, s.definitions);
           const copy: PlacedComponent = {
             ...target,
@@ -5190,6 +5261,49 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const idMap = new Map<string, string>();
         const newIds: string[] = [];
 
+        const candidateGroupOffsets: Array<[number, number]> = [
+          [48, 48],
+          [64, 0],
+          [0, 64],
+          [80, 80],
+          [112, 0],
+          [0, 112],
+          [160, 0],
+          [0, 160],
+          [-64, 0],
+          [0, -64],
+          [224, 0],
+          [0, 224],
+        ];
+        let groupDx = 48;
+        let groupDy = 48;
+        let foundCleanGroupOffset = false;
+        for (const [dx, dy] of candidateGroupOffsets) {
+          const anyCollision = members.some((m) => {
+            const def = cur.definitions.find((d) => d.id === m.defId);
+            if (!def) return false;
+            return (
+              m.x + dx < 8 ||
+              m.y + dy < 16 ||
+              doesPlacementCollide(
+                def,
+                m.x + dx,
+                m.y + dy,
+                cur.components,
+                cur.definitions,
+                m.rotation ?? 0,
+                { padding: 6 }
+              )
+            );
+          });
+          if (!anyCollision) {
+            groupDx = dx;
+            groupDy = dy;
+            foundCleanGroupOffset = true;
+            break;
+          }
+        }
+
         let runningComps = [...cur.components];
         const clonedComps: PlacedComponent[] = members.map((m, idx) => {
           const nid = `comp_${m.defId}_${Date.now().toString(36)}_${idx}_${Math.random().toString(36).slice(2, 5)}`;
@@ -5197,14 +5311,25 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           newIds.push(nid);
           const def = cur.definitions.find((d) => d.id === m.defId);
           const autoLbl = getNextAutoLabel(def, runningComps, cur.definitions);
+          const rot = m.rotation ?? 0;
+          const [cx, cy] = foundCleanGroupOffset || !def
+            ? [m.x + groupDx, m.y + groupDy]
+            : resolveNonOverlappingPosition(
+                def,
+                m.x + groupDx,
+                m.y + groupDy,
+                runningComps,
+                cur.definitions,
+                rot
+              );
           const cloned: PlacedComponent = {
             ...m,
             instanceId: nid,
             label: autoLbl,
             groupId: newGroupId,
             groupLabel: newGroupLabel,
-            x: m.x + 48,
-            y: m.y + 48,
+            x: cx,
+            y: cy,
             params: { ...m.params },
             runtimeState: defaultRuntimeState(m.params),
           };
@@ -5523,18 +5648,32 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const targetComp = s.components.find((c) => c.instanceId === instanceId);
           if (!targetComp) return s;
           const targetDef = s.definitions.find((d) => d.id === targetComp.defId);
+          const others = s.components.filter((c) => c.instanceId !== instanceId);
           const nextComps = s.components.map((c) => {
             if (c.instanceId !== instanceId) return c;
-            const rotated: PlacedComponent = {
+            const nextRot = ((c.rotation ?? 0) + 90) % 360;
+            let rotated: PlacedComponent = {
               ...c,
-              rotation: ((c.rotation ?? 0) + 90) % 360,
+              rotation: nextRot,
               userModifiedLayout: true,
             };
             const def = s.definitions.find((d) => d.id === rotated.defId);
             if (def) {
               const snap = findBestBreadboardSnap(rotated, def, 18);
               if (snap) {
-                return { ...rotated, x: rotated.x + snap.dx, y: rotated.y + snap.dy };
+                rotated = { ...rotated, x: rotated.x + snap.dx, y: rotated.y + snap.dy };
+              }
+              if (doesPlacementCollide(def, rotated.x, rotated.y, others, s.definitions, nextRot, { padding: 4 })) {
+                const [nx, ny] = resolveNonOverlappingPosition(
+                  def,
+                  rotated.x,
+                  rotated.y,
+                  others,
+                  s.definitions,
+                  nextRot,
+                  { allowBreadboard: Boolean(snap) }
+                );
+                rotated = { ...rotated, x: nx, y: ny };
               }
             }
             return rotated;
@@ -8638,12 +8777,14 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const prevMonitor = await disconnectMonitorForUpload();
         let readOk = false;
         try {
+          const hwCur = stateRef.current.hardware;
+          const selectedBrief = hwCur.usbDevices.find((d) => d.id === hwCur.selectedUsbPortId);
           let port =
-            activeUsbPortRef.current ??
-            getWebSerialPortById(stateRef.current.hardware.selectedUsbPortId);
+            getWebSerialPortById(hwCur.selectedUsbPortId) ??
+            (selectedBrief?.source === 'ELECTRON_OS' ? null : activeUsbPortRef.current);
           if (!port) {
             const picked = await requestAndRegisterUsbSerialPort(
-              stateRef.current.hardware.bridgePort || undefined
+              selectedBrief?.portPath || hwCur.bridgePort || undefined
             );
             port = picked.port;
             activeUsbPortRef.current = port;
@@ -8945,8 +9086,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (mode === 'avr_blink_test') {
             const port =
-              activeUsbPortRef.current ??
               getWebSerialPortById(cur.hardware.selectedUsbPortId) ??
+              (selectedBrief?.source === 'ELECTRON_OS' ? null : activeUsbPortRef.current) ??
               (await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort)).port;
             activeUsbPortRef.current = port;
             const parsed = parseIntelHex(getDiagnosticBlinkHex(selectedBoard));
@@ -8960,8 +9101,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           if (mode === 'esp_probe_only') {
             const port =
-              activeUsbPortRef.current ??
               getWebSerialPortById(cur.hardware.selectedUsbPortId) ??
+              (selectedBrief?.source === 'ELECTRON_OS' ? null : activeUsbPortRef.current) ??
               (await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort)).port;
             activeUsbPortRef.current = port;
             await readBoardMemoryWebSerial(port, selectedBoard, 115200, (progress) =>
@@ -9116,22 +9257,51 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               resp = retry.resp;
             }
             if (!resp.success) {
-              if (resp.missingCore) {
+              const bridgeOnline = Boolean(cur.hardware.bridgeOnline);
+              if (!nativeCliReady && !bridgeOnline) {
+                const verifyRes = verifyCodeWithOptions(true);
+                if (!verifyRes.success) {
+                  throw new Error(verifyRes.errors[0]?.message ?? 'Terdapat ralat sintaks dalam kod.');
+                }
+                const offline = buildOfflineFirmwareArtifacts({
+                  board: selectedBoard,
+                  files: cur.files,
+                  sketchName: cur.sketchName,
+                  compileResult: verifyRes,
+                });
+                hex = offline.hex;
+                bin = offline.bin;
+                offset = offline.flashOffset;
                 setState((s) => ({
                   ...s,
-                  hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                  hardware: {
+                    ...s.hardware,
+                    compiledHex: hex,
+                    compiledBin: bin,
+                    espFlashOffset: offset,
+                    customFileName: offline.fileName,
+                    logs: [...s.hardware.logs, `Upload menggunakan firmware luar talian (${offline.fileName}, ${offline.flashBytes} B).`],
+                  },
                 }));
+              } else {
+                if (resp.missingCore) {
+                  setState((s) => ({
+                    ...s,
+                    hardware: { ...s.hardware, missingCore: resp.missingCore ?? null },
+                  }));
+                }
+                throw new Error(resp.stderr || 'Kompilasi gagal.');
               }
-              throw new Error(resp.stderr || 'Kompilasi gagal.');
+            } else {
+              hex = resp.hex ?? null;
+              bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
+              offset = resp.binOffset ?? offset;
             }
-            hex = resp.hex ?? null;
-            bin = resp.binBase64 ? decodeBase64Bytes(resp.binBase64) : null;
-            offset = resp.binOffset ?? offset;
           }
 
           let port =
-            activeUsbPortRef.current ??
-            getWebSerialPortById(cur.hardware.selectedUsbPortId);
+            getWebSerialPortById(cur.hardware.selectedUsbPortId) ??
+            (selectedBrief?.source === 'ELECTRON_OS' ? null : activeUsbPortRef.current);
           if (!port) {
             const picked = await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort);
             port = picked.port;
@@ -9444,8 +9614,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
 
           let port =
-            activeUsbPortRef.current ??
-            getWebSerialPortById(stateRef.current.hardware.selectedUsbPortId);
+            getWebSerialPortById(stateRef.current.hardware.selectedUsbPortId) ??
+            (selectedBrief?.source === 'ELECTRON_OS' ? null : activeUsbPortRef.current);
           if (!port) {
             const picked = await requestAndRegisterUsbSerialPort(selectedBrief?.portPath || cur.hardware.bridgePort);
             port = picked.port;
@@ -10395,7 +10565,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (!hasTft && !hasOled) {
               const tftDef = s.definitions.find((d) => d.id === 'tft_ili9341');
               if (tftDef) {
-                const [x, y] = findFreeBreadboardPlacement(tftDef, comps, s.definitions);
+                const [x, y] = findNonOverlappingPlacement(tftDef, comps, s.definitions, 0);
                 comps.push({
                   instanceId: `tft_${Date.now()}`,
                   defId: tftDef.id,

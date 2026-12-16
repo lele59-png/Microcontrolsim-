@@ -19,6 +19,8 @@ const VOLTAGE_SENSITIVE_3V3_DEF_IDS = new Set([
   'rfid_rc522',
   'wifi_esp01',
   'bme280',
+  'bmp280',
+  'auto_bmp280',
 ]);
 
 function componentFamilyMatches(placedDefId: string, requiredDefId: string): boolean {
@@ -26,6 +28,9 @@ function componentFamilyMatches(placedDefId: string, requiredDefId: string): boo
   if (requiredDefId.startsWith('led_') && placedDefId.startsWith('led_')) return true;
   if (requiredDefId === 'dht11' && (placedDefId === 'dht11' || placedDefId === 'dht22')) return true;
   if (requiredDefId === 'dht22' && (placedDefId === 'dht11' || placedDefId === 'dht22')) return true;
+  if ((requiredDefId === 'bmp280' || requiredDefId === 'auto_bmp280') && (placedDefId === 'bmp280' || placedDefId === 'auto_bmp280' || placedDefId === 'bme280')) return true;
+  if ((requiredDefId === 'sht31' || requiredDefId === 'auto_sht31') && (placedDefId === 'sht31' || placedDefId === 'auto_sht31')) return true;
+  if ((requiredDefId === 'vl53l0x' || requiredDefId === 'auto_vl53l0x') && (placedDefId === 'vl53l0x' || placedDefId === 'auto_vl53l0x')) return true;
   return false;
 }
 

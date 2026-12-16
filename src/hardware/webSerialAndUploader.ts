@@ -902,13 +902,39 @@ class BufferedPortReader {
 
   async stop(): Promise<void> {
     this.pumping = false;
-    try {
-      await this.reader?.cancel();
-      this.reader?.releaseLock();
-    } catch {
-      // ignore
-    }
+    const reader = this.reader;
     this.reader = null;
+    if (reader) {
+      await reader.cancel().catch(() => undefined);
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore if already released by pump finally block
+      }
+      await delay(25);
+    }
+  }
+}
+
+export async function safeOpenWebSerialPort(
+  port: WebSerialPortLike,
+  baudRate: number
+): Promise<void> {
+  if (port.readable || port.writable) {
+    await port.close().catch(() => undefined);
+    await delay(160);
+  }
+  try {
+    await port.open({ baudRate });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (/already\s*open|invalidstate/i.test(msg)) {
+      await port.close().catch(() => undefined);
+      await delay(180);
+      await port.open({ baudRate });
+      return;
+    }
+    throw err;
   }
 }
 
@@ -951,27 +977,34 @@ export async function flashAvrStk500v1WebSerial(
   onProgress: (ev: UploadProgress) => void
 ): Promise<void> {
   onProgress({ phase: 'CONNECTING', pct: 5, message: `Membuka port Web Serial pada ${baudRate} baud...` });
-  await port.open({ baudRate });
+  await safeOpenWebSerialPort(port, baudRate);
   const reader = new BufferedPortReader(port);
   reader.start();
 
   try {
     onProgress({ phase: 'SYNC', pct: 12, message: 'Menghantar isyarat reset DTR/RTS ke bootloader...' });
-    await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
-    await delay(160);
-    await port.setSignals?.({ dataTerminalReady: true, requestToSend: true });
-    await delay(220);
-    reader.drain();
+    const pulseAvrReset = async () => {
+      await port.setSignals?.({ dataTerminalReady: false, requestToSend: false }).catch(() => undefined);
+      await delay(160);
+      await port.setSignals?.({ dataTerminalReady: true, requestToSend: true }).catch(() => undefined);
+      await delay(220);
+      reader.drain();
+    };
+    await pulseAvrReset();
 
     let synced = false;
-    for (let attempt = 1; attempt <= 6; attempt++) {
+    for (let attempt = 1; attempt <= 8; attempt++) {
       await writePortBytes(port, new Uint8Array([0x30, 0x20]));
       const resp = await reader.readBytes(2, 240);
       if (resp.length >= 2 && resp[0] === 0x14 && resp[1] === 0x10) {
         synced = true;
         break;
       }
-      await delay(120);
+      if (attempt === 4) {
+        await pulseAvrReset();
+      } else {
+        await delay(110);
+      }
     }
 
     if (!synced) {
@@ -1117,13 +1150,16 @@ async function enterEspBootloaderSync(
   onProgress: (ev: UploadProgress) => void
 ): Promise<void> {
   onProgress({ phase: 'SYNC', pct: 12, message: 'Mengaktifkan mod muat turun IO0/EN...' });
-  await port.setSignals?.({ dataTerminalReady: false, requestToSend: true });
-  await delay(110);
-  await port.setSignals?.({ dataTerminalReady: true, requestToSend: false });
-  await delay(60);
-  await port.setSignals?.({ dataTerminalReady: false, requestToSend: false });
-  await delay(80);
-  reader.drain();
+  const pulseEspBootSequence = async () => {
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: true }).catch(() => undefined);
+    await delay(110);
+    await port.setSignals?.({ dataTerminalReady: true, requestToSend: false }).catch(() => undefined);
+    await delay(60);
+    await port.setSignals?.({ dataTerminalReady: false, requestToSend: false }).catch(() => undefined);
+    await delay(80);
+    reader.drain();
+  };
+  await pulseEspBootSequence();
 
   const syncPayload = new Uint8Array(36);
   syncPayload.fill(0x55);
@@ -1134,7 +1170,10 @@ async function enterEspBootloaderSync(
   const syncFrame = buildEspCommandPacket(0x08, syncPayload);
 
   let ok = false;
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 10; i++) {
+    if (i === 5) {
+      await pulseEspBootSequence();
+    }
     await writePortBytes(port, syncFrame);
     const resp = await readSlipResponse(reader, 0x08, 300);
     if (resp.ok || resp.raw.length > 0) {
@@ -1159,7 +1198,7 @@ export async function flashEspSlipWebSerial(
   if (binBytes.length === 0) throw new Error('Fail binari .bin ESP kosong.');
 
   onProgress({ phase: 'CONNECTING', pct: 5, message: 'Membuka port Web Serial ESP pada 115200 baud...' });
-  await port.open({ baudRate: 115200 });
+  await safeOpenWebSerialPort(port, 115200);
   const reader = new BufferedPortReader(port);
   reader.start();
 
@@ -1251,7 +1290,7 @@ export async function readBoardMemoryWebSerial(
   const isEsp = board.family === 'esp32' || board.id === 'esp8266';
   if (isEsp) {
     onProgress({ phase: 'CONNECTING', pct: 10, message: 'Membuka port ESP pada 115200 baud...' });
-    await port.open({ baudRate: 115200 });
+    await safeOpenWebSerialPort(port, 115200);
     const reader = new BufferedPortReader(port);
     reader.start();
     try {
@@ -1291,7 +1330,7 @@ export async function readBoardMemoryWebSerial(
   }
 
   onProgress({ phase: 'CONNECTING', pct: 15, message: `Menyambung ke bootloader AVR pada ${baudHint} baud...` });
-  await port.open({ baudRate: baudHint });
+  await safeOpenWebSerialPort(port, baudHint);
   const reader = new BufferedPortReader(port);
   reader.start();
   try {

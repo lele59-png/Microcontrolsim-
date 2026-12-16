@@ -123,6 +123,9 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   dht22: ['temperatureC', 'humidityPct'],
   ds18b20: ['temperatureC'],
   bme280: ['address', 'temperatureC', 'humidityPct', 'pressureHpa'],
+  bmp280: ['address', 'temperatureC', 'pressureHpa'],
+  sht31: ['address', 'temperatureC', 'humidityPct'],
+  vl53l0x: ['address', 'distanceCm'],
   bh1750: ['address', 'lux'],
   rtc_ds3231: ['address', 'rtcYear', 'rtcMonth', 'rtcDay', 'rtcHour', 'rtcMinute', 'rtcSecond'],
   gps_neo6m: ['baudRate', 'latitude', 'longitude', 'speedKmh', 'satellites'],
@@ -136,7 +139,7 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   lcd_parallel: ['cols', 'rows'],
   oled_ssd1306: ['address', 'widthPx', 'heightPx'],
   tft_ili9341: ['widthPx', 'heightPx'],
-  mpu6050: ['address'],
+  mpu6050: ['address', 'accelX', 'accelY', 'accelZ', 'gyroX', 'gyroY', 'gyroZ', 'temperatureC'],
   seven_seg: ['commonCathode', 'commonAnode'],
   rfid_rc522: ['uid'],
   ir_receiver: ['protocol'],
@@ -1518,24 +1521,35 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* Ultrasonic Sensor */}
-          {model === 'ultrasonic' && (
+          {/* Ultrasonic & VL53L0X ToF Distance Sensor */}
+          {(model === 'ultrasonic' || model === 'vl53l0x') && (
             <div className="space-y-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <div className="font-semibold text-slate-800 dark:text-slate-200">
-                {isMs ? 'Penentukuran Sensor Ultrasonik' : 'Ultrasonic Calibration'}
+                {model === 'vl53l0x'
+                  ? isMs
+                    ? 'Penentukuran Sensor Jarak Laser (VL53L0X)'
+                    : 'Laser ToF Distance Calibration (VL53L0X)'
+                  : isMs
+                  ? 'Penentukuran Sensor Ultrasonik'
+                  : 'Ultrasonic Calibration'}
               </div>
               <label className="block space-y-1">
                 <div className="flex justify-between text-slate-600 dark:text-slate-300">
                   <span>{isMs ? 'Jarak Simulasi' : 'Simulated Distance'}</span>
                   <span className="font-mono-code font-semibold">
-                    {Math.round(comp.runtimeState.distanceCm)} cm
+                    {model === 'vl53l0x'
+                      ? `${Math.round(comp.runtimeState.distanceCm * 10)} mm (${Math.round(comp.runtimeState.distanceCm)} cm)`
+                      : `${Math.round(comp.runtimeState.distanceCm)} cm`}
                   </span>
                 </div>
                 <input
                   type="range"
                   min={2}
-                  max={Number(mergedParams.maxDistanceCm ?? 400)}
-                  value={comp.runtimeState.distanceCm}
+                  max={model === 'vl53l0x' ? 200 : Number(mergedParams.maxDistanceCm ?? 400)}
+                  value={Math.min(
+                    model === 'vl53l0x' ? 200 : Number(mergedParams.maxDistanceCm ?? 400),
+                    Math.max(2, comp.runtimeState.distanceCm)
+                  )}
                   onChange={(e) =>
                     updateComponentRuntime(comp.instanceId, (rt) => ({
                       ...rt,
@@ -1545,43 +1559,45 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   className="w-full accent-sky-500"
                 />
               </label>
-              <div className="grid grid-cols-2 gap-3">
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-slate-300">Max (cm)</span>
-                  <input
-                    type="number"
-                    min={50}
-                    max={600}
-                    value={Number(mergedParams.maxDistanceCm ?? 400)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 10) {
-                        updateComponentParams(comp.instanceId, { maxDistanceCm: Math.round(v) });
-                      }
-                    }}
-                    className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right"
-                  />
-                </label>
-                <label className="flex items-center justify-between gap-2">
-                  <span className="text-slate-600 dark:text-slate-300">
-                    {isMs ? 'Hingar (cm)' : 'Noise (cm)'}
-                  </span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={5}
-                    step={0.1}
-                    value={Number(mergedParams.noiseCm ?? 0.3)}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      if (Number.isFinite(v) && v >= 0) {
-                        updateComponentParams(comp.instanceId, { noiseCm: v });
-                      }
-                    }}
-                    className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right"
-                  />
-                </label>
-              </div>
+              {model === 'ultrasonic' && (
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">Max (cm)</span>
+                    <input
+                      type="number"
+                      min={50}
+                      max={600}
+                      value={Number(mergedParams.maxDistanceCm ?? 400)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 10) {
+                          updateComponentParams(comp.instanceId, { maxDistanceCm: Math.round(v) });
+                        }
+                      }}
+                      className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300">
+                      {isMs ? 'Hingar (cm)' : 'Noise (cm)'}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      step={0.1}
+                      value={Number(mergedParams.noiseCm ?? 0.3)}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        if (Number.isFinite(v) && v >= 0) {
+                          updateComponentParams(comp.instanceId, { noiseCm: v });
+                        }
+                      }}
+                      className="w-20 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] font-mono-code text-right"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
           )}
 
@@ -1614,8 +1630,12 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
             </div>
           )}
 
-          {/* Environmental Sensors (DHT11 / DHT22 / BME280 / Soil Moisture) */}
-          {(model === 'dht11' || model === 'dht22' || model === 'bme280') && (
+          {/* Environmental Sensors (DHT11 / DHT22 / BME280 / BMP280 / SHT31) */}
+          {(model === 'dht11' ||
+            model === 'dht22' ||
+            model === 'bme280' ||
+            model === 'bmp280' ||
+            model === 'sht31') && (
             <div className="space-y-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
               <div className="font-semibold text-slate-800 dark:text-slate-200">
                 {isMs ? 'Bacaan Persekitaran Simulasi' : 'Simulated Environment Readings'}
@@ -1642,28 +1662,30 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   className="w-full accent-rose-500"
                 />
               </label>
-              <label className="block space-y-1">
-                <div className="flex justify-between text-slate-600 dark:text-slate-300">
-                  <span>{isMs ? 'Kelembapan (%)' : 'Humidity (%)'}</span>
-                  <span className="font-mono-code font-semibold">
-                    {Math.round(comp.runtimeState.humidityPct)}%
-                  </span>
-                </div>
-                <input
-                  type="range"
-                  min={10}
-                  max={99}
-                  value={comp.runtimeState.humidityPct}
-                  onChange={(e) =>
-                    updateComponentRuntime(comp.instanceId, (rt) => ({
-                      ...rt,
-                      humidityPct: Number(e.target.value),
-                    }))
-                  }
-                  className="w-full accent-sky-500"
-                />
-              </label>
-              {model === 'bme280' && (
+              {model !== 'bmp280' && (
+                <label className="block space-y-1">
+                  <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                    <span>{isMs ? 'Kelembapan (%)' : 'Humidity (%)'}</span>
+                    <span className="font-mono-code font-semibold">
+                      {Math.round(comp.runtimeState.humidityPct)}%
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={10}
+                    max={99}
+                    value={comp.runtimeState.humidityPct}
+                    onChange={(e) =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        humidityPct: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full accent-sky-500"
+                  />
+                </label>
+              )}
+              {(model === 'bme280' || model === 'bmp280') && (
                 <label className="block space-y-1">
                   <div className="flex justify-between text-slate-600 dark:text-slate-300">
                     <span>{isMs ? 'Tekanan (hPa)' : 'Pressure (hPa)'}</span>
@@ -1686,6 +1708,186 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   />
                 </label>
               )}
+            </div>
+          )}
+
+          {/* MPU6050 6-Axis IMU Controls */}
+          {model === 'mpu6050' && (
+            <div className="space-y-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  {isMs ? 'Simulasi 6-Paksi IMU (MPU6050)' : '6-Axis IMU Simulation (MPU6050)'}
+                </span>
+                <span className="font-mono-code text-[10px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-400">
+                  {(comp.runtimeState.accelX ?? 0).toFixed(2)}g, {(comp.runtimeState.accelY ?? 0).toFixed(2)}g, {(comp.runtimeState.accelZ ?? 1).toFixed(2)}g
+                </span>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  {
+                    label: isMs ? 'Rata (1g Z)' : 'Flat (1g Z)',
+                    ax: 0,
+                    ay: 0,
+                    az: 1,
+                    gx: 0,
+                    gy: 0,
+                    gz: 0,
+                  },
+                  {
+                    label: isMs ? 'Condong Kiri' : 'Tilt Left',
+                    ax: -0.7,
+                    ay: 0,
+                    az: 0.71,
+                    gx: 0,
+                    gy: -25,
+                    gz: 0,
+                  },
+                  {
+                    label: isMs ? 'Condong Kanan' : 'Tilt Right',
+                    ax: 0.7,
+                    ay: 0,
+                    az: 0.71,
+                    gx: 0,
+                    gy: 25,
+                    gz: 0,
+                  },
+                  {
+                    label: isMs ? 'Condong Depan' : 'Pitch Forward',
+                    ax: 0,
+                    ay: 0.7,
+                    az: 0.71,
+                    gx: 25,
+                    gy: 0,
+                    gz: 0,
+                  },
+                  {
+                    label: isMs ? 'Goncang / Pusing' : 'Shake / Spin',
+                    ax: 1.35,
+                    ay: -0.85,
+                    az: 0.45,
+                    gx: 95,
+                    gy: -75,
+                    gz: 140,
+                  },
+                ].map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() =>
+                      updateComponentRuntime(comp.instanceId, (rt) => ({
+                        ...rt,
+                        accelX: preset.ax,
+                        accelY: preset.ay,
+                        accelZ: preset.az,
+                        gyroX: preset.gx,
+                        gyroY: preset.gy,
+                        gyroZ: preset.gz,
+                      }))
+                    }
+                    className="px-2 py-1 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] hover:border-sky-500 text-[11px] font-semibold cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                {(
+                  [
+                    ['accelX', 'Accel X', -2, 2, 0.05, 0],
+                    ['accelY', 'Accel Y', -2, 2, 0.05, 0],
+                    ['accelZ', 'Accel Z', -2, 2, 0.05, 1],
+                  ] as const
+                ).map(([key, label, min, max, step, defVal]) => {
+                  const val = Number(comp.runtimeState[key] ?? defVal);
+                  return (
+                    <label key={key} className="block space-y-0.5">
+                      <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                        <span>{label}</span>
+                        <span className="font-mono-code font-semibold">
+                          {val.toFixed(2)} g ({(val * 9.80665).toFixed(2)} m/s²)
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={min}
+                        max={max}
+                        step={step}
+                        value={val}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          updateComponentRuntime(comp.instanceId, (rt) => ({
+                            ...rt,
+                            [key]: v,
+                          }));
+                        }}
+                        className="w-full accent-sky-500"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 pt-1 border-t border-[var(--ide-border-subtle)]/60">
+                {(
+                  [
+                    ['gyroX', 'Gyro X (°/s)'],
+                    ['gyroY', 'Gyro Y (°/s)'],
+                    ['gyroZ', 'Gyro Z (°/s)'],
+                  ] as const
+                ).map(([key, label]) => {
+                  const val = Number(comp.runtimeState[key] ?? 0);
+                  return (
+                    <label key={key} className="block space-y-0.5">
+                      <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                        <span>{label}</span>
+                        <span className="font-mono-code font-semibold">
+                          {val.toFixed(0)} °/s
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-250}
+                        max={250}
+                        step={5}
+                        value={val}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          updateComponentRuntime(comp.instanceId, (rt) => ({
+                            ...rt,
+                            [key]: v,
+                          }));
+                        }}
+                        className="w-full accent-amber-500"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+
+              <label className="block space-y-1 pt-1 border-t border-[var(--ide-border-subtle)]/60">
+                <div className="flex justify-between text-slate-600 dark:text-slate-300">
+                  <span>{isMs ? 'Suhu Cip (°C)' : 'Chip Temp (°C)'}</span>
+                  <span className="font-mono-code font-semibold">
+                    {comp.runtimeState.temperatureC.toFixed(1)}°C
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={-10}
+                  max={70}
+                  step={0.5}
+                  value={comp.runtimeState.temperatureC}
+                  onChange={(e) =>
+                    updateComponentRuntime(comp.instanceId, (rt) => ({
+                      ...rt,
+                      temperatureC: Number(e.target.value),
+                    }))
+                  }
+                  className="w-full accent-rose-500"
+                />
+              </label>
             </div>
           )}
 
@@ -1988,6 +2190,9 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
           {(model === 'lcd_i2c' ||
             model === 'oled_ssd1306' ||
             model === 'bme280' ||
+            model === 'bmp280' ||
+            model === 'sht31' ||
+            model === 'vl53l0x' ||
             model === 'mpu6050' ||
             model === 'bh1750' ||
             model === 'rtc_ds3231') && (
@@ -2000,8 +2205,12 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
                   ? ['0x27', '0x3F']
                   : model === 'oled_ssd1306'
                   ? ['0x3C', '0x3D']
-                  : model === 'bme280'
+                  : model === 'bme280' || model === 'bmp280'
                   ? ['0x76', '0x77']
+                  : model === 'sht31'
+                  ? ['0x44', '0x45']
+                  : model === 'vl53l0x'
+                  ? ['0x29']
                   : model === 'bh1750'
                   ? ['0x23', '0x5C']
                   : model === 'rtc_ds3231'

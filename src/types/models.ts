@@ -331,6 +331,12 @@ export interface ComponentParams {
   currentSensorMa?: number | null;
   busVoltageV?: number | null;
   adcVolts?: number | null;
+  accelX?: number | null;
+  accelY?: number | null;
+  accelZ?: number | null;
+  gyroX?: number | null;
+  gyroY?: number | null;
+  gyroZ?: number | null;
   [key: string]: unknown;
 }
 
@@ -478,6 +484,12 @@ export interface ComponentRuntimeState {
   currentSensorMa?: number;
   busVoltageV?: number;
   adcVolts?: number;
+  accelX?: number;
+  accelY?: number;
+  accelZ?: number;
+  gyroX?: number;
+  gyroY?: number;
+  gyroZ?: number;
 }
 
 export type StickyNoteColor = 'AMBER' | 'SKY' | 'EMERALD' | 'ROSE' | 'SLATE';
@@ -1300,6 +1312,12 @@ export function defaultRuntimeState(params?: ComponentParams): ComponentRuntimeS
     currentSensorMa: Number(params?.currentSensorMa ?? 420),
     busVoltageV: Number(params?.busVoltageV ?? 12.1),
     adcVolts: Number(params?.adcVolts ?? 1.65),
+    accelX: Number(params?.accelX ?? 0),
+    accelY: Number(params?.accelY ?? 0),
+    accelZ: Number(params?.accelZ ?? 1),
+    gyroX: Number(params?.gyroX ?? 0),
+    gyroY: Number(params?.gyroY ?? 0),
+    gyroZ: Number(params?.gyroZ ?? 0),
   };
 }
 

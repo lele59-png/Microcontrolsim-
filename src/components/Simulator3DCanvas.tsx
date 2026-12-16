@@ -1190,6 +1190,11 @@ export const Simulator3DCanvas: React.FC = () => {
               'ds18b20',
               'hall_sensor',
               'bh1750',
+              'bme280',
+              'bmp280',
+              'sht31',
+              'vl53l0x',
+              'mpu6050',
               'servo',
             ].includes(x.def!.model)
         ),
@@ -1668,12 +1673,17 @@ export const Simulator3DCanvas: React.FC = () => {
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.rpm)} RPM`
                 : selectedEntry.def.model === 'potentiometer'
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.knobPct)}%`
-                : selectedEntry.def.model === 'ultrasonic'
+                : selectedEntry.def.model === 'ultrasonic' || selectedEntry.def.model === 'vl53l0x'
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.distanceCm)} cm`
                 : selectedEntry.def.model === 'dht11' ||
                   selectedEntry.def.model === 'dht22' ||
-                  selectedEntry.def.model === 'ds18b20'
+                  selectedEntry.def.model === 'ds18b20' ||
+                  selectedEntry.def.model === 'bme280' ||
+                  selectedEntry.def.model === 'bmp280' ||
+                  selectedEntry.def.model === 'sht31'
                 ? ` · ${selectedEntry.comp.runtimeState.temperatureC.toFixed(1)}°C`
+                : selectedEntry.def.model === 'mpu6050'
+                ? ` · (${(selectedEntry.comp.runtimeState.accelX ?? 0).toFixed(2)}, ${(selectedEntry.comp.runtimeState.accelY ?? 0).toFixed(2)}, ${(selectedEntry.comp.runtimeState.accelZ ?? 1).toFixed(2)})g`
                 : selectedEntry.def.model === 'mic_sound'
                 ? ` · ${Math.round(selectedEntry.comp.runtimeState.soundLevelPct ?? 25)}%`
                 : selectedEntry.def.model === 'gas_mq2'

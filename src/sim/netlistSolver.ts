@@ -937,11 +937,11 @@ export function solveCircuitNetlist(
           });
         }
         const maxVolt =
-          def.model === 'lora_sx1278' || def.model === 'rfid_rc522' || def.model === 'wifi_esp01' || def.model === 'bme280'
+          def.model === 'lora_sx1278' || def.model === 'rfid_rc522' || def.model === 'wifi_esp01' || def.model === 'bme280' || def.model === 'bmp280'
             ? 3.75
             : def.model === 'gsm_sim800l'
             ? 5.5
-            : def.model === 'oled_ssd1306' || def.model === 'lcd_i2c' || def.model === 'ultrasonic' || def.model === 'dht11' || def.model === 'dht22' || def.model === 'servo'
+            : def.model === 'oled_ssd1306' || def.model === 'lcd_i2c' || def.model === 'ultrasonic' || def.model === 'dht11' || def.model === 'dht22' || def.model === 'servo' || def.model === 'sht31' || def.model === 'vl53l0x' || def.model === 'mpu6050'
             ? 5.8
             : null;
         if (maxVolt !== null && vVcc !== null && vVcc > maxVolt) {

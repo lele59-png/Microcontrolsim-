@@ -1324,13 +1324,15 @@ export const Simulator2DCanvas: React.FC = () => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const dpr = window.devicePixelRatio || 1;
-    canvas.width = Math.round(canvasSize.w * dpr);
-    canvas.height = Math.round(canvasSize.h * dpr);
+    const targetW = Math.round(canvasSize.w * dpr);
+    const targetH = Math.round(canvasSize.h * dpr);
+    if (canvas.width !== targetW) canvas.width = targetW;
+    if (canvas.height !== targetH) canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
     ctx.save();
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, canvasSize.w, canvasSize.h);
 
     const isDark = state.theme !== 'LIGHT';
@@ -2438,9 +2440,9 @@ export const Simulator2DCanvas: React.FC = () => {
     }
 
     const compId = findComponentAtWorld(wx, wy);
-    const pinRef = findPinAtWorld(wx, wy);
+    const directPinRef = findDirectPinAtWorld(wx, wy, 7.5, 6.8);
 
-    if (compId && !pinRef && !wireMode) {
+    if (compId && !directPinRef && !wireMode && !wiringFromRef) {
       const comp = state.components.find((c) => c.instanceId === compId);
       const def = comp ? state.definitions.find((d) => d.id === comp.defId) : undefined;
       if (def?.model === 'pushbutton') {

@@ -1832,27 +1832,72 @@ function drawComponentBody(
     ctx.font = 'bold 7px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillText('ESP-01', w / 2 + 8, 41);
-  } else if (model === 'bme280' || model === 'bh1750') {
+  } else if (model === 'bme280' || model === 'bmp280' || model === 'sht31' || model === 'vl53l0x' || model === 'bh1750') {
     drawBottomLeads(h - 10, 2.2);
-    ctx.fillStyle = model === 'bme280' ? '#7e22ce' : '#0369a1';
+    ctx.fillStyle =
+      model === 'bme280'
+        ? '#7e22ce'
+        : model === 'bmp280'
+        ? '#6d28d9'
+        : model === 'sht31'
+        ? '#4f46e5'
+        : model === 'vl53l0x'
+        ? '#0f172a'
+        : '#0369a1';
     roundRect(ctx, 2, 2, w - 4, h - 14, 4);
     ctx.fill();
     ctx.strokeStyle = 'rgba(255,255,255,0.28)';
     ctx.lineWidth = 1;
     ctx.stroke();
-    if (model === 'bme280') {
+    if (model === 'bme280' || model === 'bmp280') {
       // Silver Bosch metal lid with port hole
       ctx.fillStyle = '#cbd5e1';
-      roundRect(ctx, w / 2 - 10, 11, 20, 18, 2);
+      roundRect(ctx, w / 2 - 10, 10, 20, 18, 2);
       ctx.fill();
       ctx.fillStyle = '#1e293b';
       ctx.beginPath();
-      ctx.arc(w / 2, 20, 3, 0, Math.PI * 2);
+      ctx.arc(w / 2, 19, 3, 0, Math.PI * 2);
       ctx.fill();
       ctx.fillStyle = '#f8fafc';
       ctx.font = 'bold 7px "JetBrains Mono", monospace';
       ctx.textAlign = 'center';
-      ctx.fillText('BME280', w / 2, 37);
+      ctx.fillText(model === 'bmp280' ? 'BMP280' : 'BME280', w / 2, 37);
+    } else if (model === 'sht31') {
+      // White PTFE filter cap over SHT31 CMOSens IC
+      ctx.fillStyle = '#f8fafc';
+      roundRect(ctx, w / 2 - 11, 10, 22, 16, 2);
+      ctx.fill();
+      ctx.strokeStyle = '#94a3b8';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fillRect(w / 2 - 6, 14, 12, 8);
+      ctx.fillStyle = '#f8fafc';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(
+        `${Number(rt.temperatureC ?? comp.params.temperatureC ?? 26.8).toFixed(0)}C ${Math.round(Number(rt.humidityPct ?? comp.params.humidityPct ?? 62))}%`,
+        w / 2,
+        37
+      );
+    } else if (model === 'vl53l0x') {
+      // Twin optical emitter/receiver window + infrared beam indicator
+      ctx.fillStyle = '#1e293b';
+      roundRect(ctx, w / 2 - 14, 10, 28, 16, 3);
+      ctx.fill();
+      ctx.fillStyle = '#090d16';
+      ctx.beginPath();
+      ctx.arc(w / 2 - 6, 18, 4, 0, Math.PI * 2);
+      ctx.arc(w / 2 + 6, 18, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#f43f5e';
+      ctx.beginPath();
+      ctx.arc(w / 2 - 6, 18, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#5eead4';
+      ctx.font = 'bold 7px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText(`${Math.round(Number(rt.distanceCm ?? comp.params.distanceCm ?? 35) * 10)}mm`, w / 2, 37);
     } else {
       // Clear optical photodiode + translucent lux dome
       const lux = Number(rt.lux ?? comp.params.lux ?? 450);
@@ -1951,25 +1996,34 @@ function drawComponentBody(
     roundRect(ctx, 2, 2, w - 4, h - 14, 4);
     ctx.fill();
     ctx.fillStyle = '#0f172a';
-    roundRect(ctx, w / 2 - 9, 12, 18, 18, 2);
+    roundRect(ctx, w / 2 - 9, 10, 18, 18, 2);
+    ctx.fill();
+    // Live virtual tilt dot inside QFN package
+    const axG = Number(rt.accelX ?? comp.params.accelX ?? 0);
+    const ayG = Number(rt.accelY ?? comp.params.accelY ?? 0);
+    const tiltDotX = w / 2 + Math.max(-6, Math.min(6, axG * 6));
+    const tiltDotY = 19 + Math.max(-6, Math.min(6, -ayG * 6));
+    ctx.fillStyle = '#38bdf8';
+    ctx.beginPath();
+    ctx.arc(tiltDotX, tiltDotY, 2.6, 0, Math.PI * 2);
     ctx.fill();
     // X/Y axis arrows silkscreen
     ctx.strokeStyle = '#e2e8f0';
     ctx.lineWidth = 1.4;
     ctx.beginPath();
-    ctx.moveTo(10, 28);
-    ctx.lineTo(10, 12);
-    ctx.moveTo(10, 28);
-    ctx.lineTo(24, 28);
+    ctx.moveTo(10, 27);
+    ctx.lineTo(10, 11);
+    ctx.moveTo(10, 27);
+    ctx.lineTo(24, 27);
     ctx.stroke();
     ctx.fillStyle = '#22c55e';
     ctx.beginPath();
-    ctx.arc(w - 11, 12, 2.5, 0, Math.PI * 2);
+    ctx.arc(w - 11, 11, 2.5, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 7px "JetBrains Mono", monospace';
+    ctx.font = 'bold 6.8px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText('MPU6050', w / 2, 38);
+    ctx.fillText(`MPU ${axG.toFixed(1)},${ayG.toFixed(1)}g`, w / 2, 37);
   } else if (model === 'neopixel_strip') {
     drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#0f172a';
