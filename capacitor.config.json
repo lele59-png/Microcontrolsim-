@@ -1,0 +1,8 @@
+{
+  "appId": "com.zer0.arduinosimdroid",
+  "appName": "MicroControlSim",
+  "webDir": "dist",
+  "android": {
+    "backgroundColor": "#101418"
+  }
+}
