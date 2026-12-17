@@ -228,22 +228,107 @@ jobs:
           STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           OUT=android/app/build/outputs/apk/release
-          UNSIGNED=$(ls "$OUT"/*-unsigned.apk | head -1)
-
-          printf '%s' "$KEYSTORE_B64" | tr -d ' \r\n\t' | base64 -d > release.jks
-          if ! keytool -list -keystore release.jks -storepass "$STORE_PASS" > /dev/null 2>&1; then
-            echo "GAGAL: keystore tak boleh dibuka. Semak secret ANDROID_KEYSTORE_BASE64 dan ANDROID_KEYSTORE_PASSWORD."
+          UNSIGNED=$(find "$OUT" -maxdepth 1 -type f \( -name "*-unsigned.apk" -o -name "*.apk" \) | sort | head -n 1)
+          if [ -z "$UNSIGNED" ] || [ ! -f "$UNSIGNED" ]; then
+            echo "GAGAL: Fail APK unsigned tidak ditemui di $OUT."
+            ls -la "$OUT" || true
             exit 1
           fi
+
+          # Strip accidental CR/LF from secrets pasted on Windows
+          CLEAN_STORE_PASS=$(printf '%s' "${STORE_PASS:-}" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "${KEY_PASS:-}" | tr -d '\r\n')
+          CLEAN_ALIAS=$(printf '%s' "${KEY_ALIAS:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+          if [ -z "$CLEAN_KEY_PASS" ]; then
+            CLEAN_KEY_PASS="$CLEAN_STORE_PASS"
+          fi
+          if [ -n "$CLEAN_STORE_PASS" ]; then echo "::add-mask::$CLEAN_STORE_PASS"; fi
+          if [ -n "$CLEAN_KEY_PASS" ]; then echo "::add-mask::$CLEAN_KEY_PASS"; fi
+
+          USE_FALLBACK_KEYSTORE=0
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 belum ditetapkan — menandatangani APK menggunakan debug fallback keystore sementara."
+            USE_FALLBACK_KEYSTORE=1
+          else
+            node -e '
+              const fs = require("fs");
+              let raw = process.env.KEYSTORE_B64 || "";
+              raw = raw.trim().replace(/^["'\'']|["'\'']$/g, "");
+              raw = raw.replace(/^data:[^;]+;base64,/i, "");
+              raw = raw.replace(/[^A-Za-z0-9+/=_-]/g, "");
+              raw = raw.replace(/-/g, "+").replace(/_/g, "/");
+              while (raw.length % 4 !== 0) raw += "=";
+              const buf = Buffer.from(raw, "base64");
+              fs.writeFileSync("release.jks", buf);
+              console.log("Decoded keystore bytes:", buf.length);
+            '
+
+            if [ ! -s release.jks ]; then
+              echo "GAGAL: Secret ANDROID_KEYSTORE_BASE64 menghasilkan fail 0 bait. Semak nilai base64 secret anda."
+              exit 1
+            fi
+
+            KEYSTORE_OK=0
+            KEYSTORE_LIST_OUT=""
+            for STYPE in "" "PKCS12" "JKS"; do
+              if [ -n "$STYPE" ]; then
+                if KEYSTORE_LIST_OUT=$(keytool -list -v -storetype "$STYPE" -keystore release.jks -storepass "$CLEAN_STORE_PASS" 2>&1); then
+                  KEYSTORE_OK=1
+                  echo "Keystore dibuka dengan format $STYPE."
+                  break
+                fi
+              else
+                if KEYSTORE_LIST_OUT=$(keytool -list -v -keystore release.jks -storepass "$CLEAN_STORE_PASS" 2>&1); then
+                  KEYSTORE_OK=1
+                  break
+                fi
+              fi
+            done
+
+            if [ "$KEYSTORE_OK" != "1" ]; then
+              MAGIC_HEX=$(node -e 'const fs=require("fs");console.log(fs.readFileSync("release.jks").slice(0,4).toString("hex"))')
+              echo "GAGAL: keystore tak boleh dibuka (saiz=$(wc -c < release.jks)B, header=0x${MAGIC_HEX})."
+              echo "Ralat keytool: $(printf '%s' "$KEYSTORE_LIST_OUT" | head -n 3)"
+              echo "Semak secret ANDROID_KEYSTORE_BASE64 (tanpa teks tambahan/baris baru) dan ANDROID_KEYSTORE_PASSWORD."
+              exit 1
+            fi
+
+            if [ -z "$CLEAN_ALIAS" ] || ! printf '%s\n' "$KEYSTORE_LIST_OUT" | grep -qi "Alias name: ${CLEAN_ALIAS}$"; then
+              DETECTED_ALIAS=$(printf '%s\n' "$KEYSTORE_LIST_OUT" | sed -n 's/^Alias name:[[:space:]]*//p' | head -n 1 | tr -d '\r')
+              if [ -n "$DETECTED_ALIAS" ]; then
+                if [ -n "$CLEAN_ALIAS" ]; then
+                  echo "::warning::Alias '$CLEAN_ALIAS' tidak dijumpai dalam keystore; menggunakan alias '$DETECTED_ALIAS'."
+                fi
+                CLEAN_ALIAS="$DETECTED_ALIAS"
+              fi
+            fi
+          fi
+
+          if [ "$USE_FALLBACK_KEYSTORE" = "1" ]; then
+            CLEAN_ALIAS="androiddebugkey"
+            CLEAN_STORE_PASS="android"
+            CLEAN_KEY_PASS="android"
+            rm -f release.jks
+            keytool -genkeypair -v \
+              -keystore release.jks \
+              -alias "$CLEAN_ALIAS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$CLEAN_STORE_PASS" -keypass "$CLEAN_KEY_PASS" \
+              -dname "CN=MicroControlSim Debug, O=MicroControlSim, C=MY"
+          fi
+
+          export SIGN_STORE_PASS="$CLEAN_STORE_PASS"
+          export SIGN_KEY_PASS="$CLEAN_KEY_PASS"
 
           "$BT/zipalign" -f -p 4 "$UNSIGNED" aligned.apk
           "$BT/apksigner" sign \
             --ks release.jks \
-            --ks-key-alias "$KEY_ALIAS" \
-            --ks-pass env:STORE_PASS \
-            --key-pass env:KEY_PASS \
+            --ks-key-alias "$CLEAN_ALIAS" \
+            --ks-pass env:SIGN_STORE_PASS \
+            --key-pass env:SIGN_KEY_PASS \
             --out "$APK_NAME" \
             aligned.apk
 

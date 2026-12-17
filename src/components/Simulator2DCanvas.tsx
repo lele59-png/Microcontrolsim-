@@ -348,62 +348,169 @@ export const Simulator2DCanvas: React.FC = () => {
     let stream: MediaStream | null = null;
     let audioCtx: AudioContext | null = null;
     let timerId: number | null = null;
+    let nativeMicListener: { remove: () => Promise<void> } | null = null;
+    let usingNativeMicFallback = false;
+
+    const startNativeAndroidMicFallback = async (): Promise<boolean> => {
+      const cap = (window as unknown as {
+        Capacitor?: {
+          isNativePlatform?: () => boolean;
+          Plugins?: {
+            BluetoothRemote?: {
+              requestMicPermission?: () => Promise<{ granted: boolean }>;
+              startPhoneSensors?: (opts: { rateHz: number; enableMic: boolean }) => Promise<{ active: boolean; micActive?: boolean }>;
+              stopPhoneSensors?: () => Promise<void>;
+              addListener?: (
+                ev: 'sensorData',
+                cb: (d: { micPct?: number }) => void
+              ) => Promise<{ remove: () => Promise<void> }>;
+            };
+          };
+        };
+      }).Capacitor;
+      const btPlugin = cap?.Plugins?.BluetoothRemote;
+      if (!cap?.isNativePlatform?.() || !btPlugin) return false;
+      try {
+        const perm = await btPlugin.requestMicPermission?.();
+        if (cancelled || perm?.granted === false) return false;
+        if (btPlugin.addListener) {
+          nativeMicListener = await btPlugin.addListener('sensorData', (d) => {
+            if (cancelled) return;
+            const rawPct = typeof d?.micPct === 'number' ? d.micPct : 0;
+            const pct = Math.max(5, Math.min(100, Math.round(rawPct)));
+            updateComponentRuntime(liveMicCompId, (rt) => ({
+              ...rt,
+              soundLevelPct: pct,
+            }));
+          });
+        }
+        const started = await btPlugin.startPhoneSensors?.({ rateHz: 18, enableMic: true });
+        if (started?.active) {
+          usingNativeMicFallback = true;
+          setLiveMicError(null);
+          return true;
+        }
+      } catch {
+        // ignore fallback failure
+      }
+      return false;
+    };
 
     const startMic = async () => {
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      try {
+        const elecMedia = (window as unknown as {
+          electronMedia?: { requestMicAccess?: () => Promise<{ granted: boolean; status?: string }> };
+        }).electronMedia;
+        if (elecMedia?.requestMicAccess) {
+          const access = await elecMedia.requestMicAccess().catch(() => ({ granted: true, status: 'unknown' }));
+          if (access && access.granted === false) {
+            if (!cancelled) {
+              setLiveMicError(
+                state.lang === 'ms'
+                  ? 'Akses mikrofon disekat oleh tetapan privasi OS. Benarkan akses mikrofon untuk MicroControlSim.'
+                  : 'Microphone access is blocked by OS privacy settings.'
+              );
+              setLiveMicCompId(null);
+            }
+            return;
+          }
+        }
+
+        const cap = (window as unknown as {
+          Capacitor?: {
+            isNativePlatform?: () => boolean;
+            Plugins?: {
+              BluetoothRemote?: { requestMicPermission?: () => Promise<{ granted: boolean }> };
+            };
+          };
+        }).Capacitor;
+        if (cap?.isNativePlatform?.() && cap.Plugins?.BluetoothRemote?.requestMicPermission) {
+          const perm = await cap.Plugins.BluetoothRemote.requestMicPermission().catch(() => ({ granted: false }));
+          if (cancelled) return;
+          if (!perm?.granted) {
+            setLiveMicError(
+              state.lang === 'ms'
+                ? 'Kebenaran mikrofon Android (RECORD_AUDIO) ditolak.'
+                : 'Android RECORD_AUDIO microphone permission denied.'
+            );
+            setLiveMicCompId(null);
+            return;
+          }
+        }
+
+        if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: false,
+                noiseSuppression: false,
+                autoGainControl: true,
+              },
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          }
+        }
+
+        if (cancelled) {
+          if (stream) stream.getTracks().forEach((tr) => tr.stop());
+          return;
+        }
+
+        if (stream) {
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!Ctx) {
+            const okNative = await startNativeAndroidMicFallback();
+            if (!okNative && !cancelled) {
+              setLiveMicError('AudioContext unavailable');
+              setLiveMicCompId(null);
+            }
+            return;
+          }
+          audioCtx = new Ctx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume().catch(() => undefined);
+          }
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          source.connect(analyser);
+          const buf = new Uint8Array(analyser.fftSize);
+          setLiveMicError(null);
+
+          timerId = window.setInterval(() => {
+            if (audioCtx && audioCtx.state === 'suspended') {
+              void audioCtx.resume().catch(() => undefined);
+            }
+            analyser.getByteTimeDomainData(buf);
+            let sumSq = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const norm = (buf[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / buf.length);
+            const pct = Math.max(5, Math.min(100, Math.round(rms * 320)));
+            updateComponentRuntime(liveMicCompId, (rt) => ({
+              ...rt,
+              soundLevelPct: pct,
+            }));
+          }, 75);
+          return;
+        }
+      } catch {
+        // Fall through to native Android AudioRecord fallback if available
+      }
+
+      const fallbackOk = await startNativeAndroidMicFallback();
+      if (!fallbackOk && !cancelled) {
         setLiveMicError(
           state.lang === 'ms'
-            ? 'Pelayar tidak menyokong akses mikrofon.'
-            : 'Microphone capture is unavailable in this browser.'
+            ? 'Kebenaran mikrofon ditolak atau peranti mikrofon tidak ditemui.'
+            : 'Microphone permission denied or no input device available.'
         );
         setLiveMicCompId(null);
-        return;
-      }
-      try {
-        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        if (cancelled) {
-          stream.getTracks().forEach((tr) => tr.stop());
-          return;
-        }
-        const Ctx =
-          window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!Ctx) {
-          setLiveMicError('AudioContext unavailable');
-          setLiveMicCompId(null);
-          return;
-        }
-        audioCtx = new Ctx();
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-        const buf = new Uint8Array(analyser.fftSize);
-        setLiveMicError(null);
-
-        timerId = window.setInterval(() => {
-          analyser.getByteTimeDomainData(buf);
-          let sumSq = 0;
-          for (let i = 0; i < buf.length; i++) {
-            const norm = (buf[i] - 128) / 128;
-            sumSq += norm * norm;
-          }
-          const rms = Math.sqrt(sumSq / buf.length);
-          const pct = Math.max(5, Math.min(100, Math.round(rms * 280)));
-          updateComponentRuntime(liveMicCompId, (rt) => ({
-            ...rt,
-            soundLevelPct: pct,
-          }));
-        }, 80);
-      } catch {
-        if (!cancelled) {
-          setLiveMicError(
-            state.lang === 'ms'
-              ? 'Kebenaran mikrofon ditolak atau tidak tersedia.'
-              : 'Microphone permission denied or unavailable.'
-          );
-          setLiveMicCompId(null);
-        }
       }
     };
 
@@ -414,6 +521,13 @@ export const Simulator2DCanvas: React.FC = () => {
       if (timerId !== null) window.clearInterval(timerId);
       if (stream) stream.getTracks().forEach((tr) => tr.stop());
       if (audioCtx) void audioCtx.close().catch(() => undefined);
+      if (nativeMicListener) void nativeMicListener.remove().catch(() => undefined);
+      if (usingNativeMicFallback) {
+        const cap = (window as unknown as {
+          Capacitor?: { Plugins?: { BluetoothRemote?: { stopPhoneSensors?: () => Promise<void> } } };
+        }).Capacitor;
+        void cap?.Plugins?.BluetoothRemote?.stopPhoneSensors?.().catch(() => undefined);
+      }
     };
   }, [liveMicCompId, state.lang, updateComponentRuntime]);
 

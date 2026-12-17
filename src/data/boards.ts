@@ -88,6 +88,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     spi: { mosi: '11', miso: '12', sck: '13', ss: '10' },
     uart: [{ tx: '1', rx: '0' }],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'BLE_ONLY',
   },
   {
     id: 'mega2560',
@@ -331,6 +332,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
       { tx: '18', rx: '19' },
     ],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'BLE_ONLY',
   },
   {
     id: 'esp32',
@@ -364,6 +366,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
       { tx: '17', rx: '16' },
     ],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'CLASSIC_AND_BLE',
   },
   {
     id: 'esp32_wroom_32',
@@ -394,6 +397,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     spi: { mosi: '23', miso: '19', sck: '18', ss: '5' },
     uart: [{ tx: '1', rx: '3' }],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'CLASSIC_AND_BLE',
   },
   {
     id: 'esp32_wrover',
@@ -413,6 +417,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     clockHz: 240000000,
     flashKB: 4096,
     sramKB: 520,
+    psramKB: 8192,
     voltage: 3.3,
     adcBits: 12,
     ledBuiltin: '2',
@@ -424,6 +429,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     spi: { mosi: '23', miso: '19', sck: '18', ss: '5' },
     uart: [{ tx: '1', rx: '3' }],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'CLASSIC_AND_BLE',
   },
   {
     id: 'esp32_s2',
@@ -454,6 +460,8 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     spi: { mosi: '11', miso: '13', sck: '12', ss: '10' },
     uart: [{ tx: '43', rx: '44' }],
     connectivity: ['WiFi'],
+    bluetoothSupport: 'NONE',
+    usbCdcSupport: true,
   },
   {
     id: 'esp32_s3_devkit',
@@ -473,6 +481,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     clockHz: 240000000,
     flashKB: 8192,
     sramKB: 512,
+    psramKB: 8192,
     voltage: 3.3,
     adcBits: 12,
     ledBuiltin: '48',
@@ -483,7 +492,9 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     i2c: { sda: '8', scl: '9' },
     spi: { mosi: '11', miso: '13', sck: '12', ss: '10' },
     uart: [{ tx: '43', rx: '44' }],
-    connectivity: ['WiFi', 'Bluetooth'],
+    connectivity: ['WiFi', 'BLE 5.0'],
+    bluetoothSupport: 'BLE_ONLY',
+    usbCdcSupport: true,
   },
   {
     id: 'esp32_c3_supermini',
@@ -512,7 +523,9 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     i2c: { sda: '8', scl: '9' },
     spi: { mosi: '6', miso: '5', sck: '4', ss: '7' },
     uart: [{ tx: '21', rx: '20' }],
-    connectivity: ['WiFi', 'Bluetooth'],
+    connectivity: ['WiFi', 'BLE 5.0'],
+    bluetoothSupport: 'BLE_ONLY',
+    usbCdcSupport: true,
   },
   {
     id: 'esp32_c6',
@@ -542,7 +555,9 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     i2c: { sda: '6', scl: '7' },
     spi: { mosi: '19', miso: '20', sck: '21', ss: '18' },
     uart: [{ tx: '16', rx: '17' }],
-    connectivity: ['WiFi', 'Bluetooth', 'Zigbee/Thread'],
+    connectivity: ['WiFi', 'BLE 5.0', 'Zigbee/Thread'],
+    bluetoothSupport: 'BLE_ONLY',
+    usbCdcSupport: true,
   },
   {
     id: 'esp32_h2',
@@ -572,7 +587,9 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     i2c: { sda: '12', scl: '22' },
     spi: { mosi: '5', miso: '0', sck: '4', ss: '1' },
     uart: [{ tx: '24', rx: '23' }],
-    connectivity: ['Bluetooth', 'Zigbee/Thread'],
+    connectivity: ['BLE 5.0', 'Zigbee/Thread'],
+    bluetoothSupport: 'BLE_ONLY',
+    usbCdcSupport: true,
   },
   {
     id: 'esp32_cam',
@@ -594,6 +611,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     clockHz: 240000000,
     flashKB: 4096,
     sramKB: 520,
+    psramKB: 4096,
     voltage: 3.3,
     adcBits: 12,
     ledBuiltin: '4',
@@ -605,6 +623,7 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     spi: { mosi: '15', miso: '2', sck: '14', ss: '13' },
     uart: [{ tx: '1', rx: '3' }],
     connectivity: ['WiFi', 'Bluetooth'],
+    bluetoothSupport: 'CLASSIC_AND_BLE',
   },
   {
     id: 'pico',
@@ -670,7 +689,8 @@ export const BUILTIN_BOARDS: BoardDefinition[] = [
     i2c: { sda: '4', scl: '5' },
     spi: { mosi: '19', miso: '16', sck: '18', ss: '17' },
     uart: [{ tx: '0', rx: '1' }],
-    connectivity: ['WiFi', 'Bluetooth'],
+    connectivity: ['WiFi', 'BLE'],
+    bluetoothSupport: 'BLE_ONLY',
   },
   {
     id: 'bluepill',

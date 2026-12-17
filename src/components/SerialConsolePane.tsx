@@ -1496,7 +1496,16 @@ export const SerialConsolePane: React.FC = () => {
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!rxTopic.trim() && !rxPayload.trim()) return;
-                  triggerVirtualWirelessRx(rxProtocol, rxTopic.trim() || 'peer', rxPayload);
+                  let normalizedPayload = rxPayload.replace(/\\r/g, '\r').replace(/\\n/g, '\n');
+                  if (
+                    (rxProtocol === 'BLE' || rxProtocol === 'BT_CLASSIC') &&
+                    normalizedPayload.length > 0 &&
+                    !normalizedPayload.endsWith('\n') &&
+                    !normalizedPayload.endsWith('\r')
+                  ) {
+                    normalizedPayload += '\n';
+                  }
+                  triggerVirtualWirelessRx(rxProtocol, rxTopic.trim() || 'peer', normalizedPayload);
                 }}
                 className="flex flex-wrap items-center gap-1.5"
               >

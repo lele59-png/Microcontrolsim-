@@ -1,4 +1,4 @@
-const { app, BrowserWindow, dialog, ipcMain, net, shell, screen } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, net, shell, screen, systemPreferences } = require('electron');
 const { execFile, exec, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
@@ -2186,13 +2186,29 @@ function createWindow() {
     }
   });
 
-  // Allow Web Serial inside Electron .exe without hanging on missing chooser UI
+  // Allow Web Serial & Microphone / Audio capture inside Electron .exe
+  const ALLOWED_PERMISSIONS = new Set([
+    'serial',
+    'media',
+    'audioCapture',
+    'microphone',
+    'mediaKeySystem',
+    'bluetooth',
+    'clipboard-read',
+  ]);
   win.webContents.session.setPermissionCheckHandler((_wc, permission) => {
-    if (permission === 'serial') return true;
+    if (ALLOWED_PERMISSIONS.has(permission)) return true;
     return true;
   });
+  win.webContents.session.setPermissionRequestHandler((_wc, permission, callback, details) => {
+    if (ALLOWED_PERMISSIONS.has(permission) || details?.mediaTypes?.includes('audio')) {
+      callback(true);
+      return;
+    }
+    callback(false);
+  });
   win.webContents.session.setDevicePermissionHandler((details) => {
-    if (details.deviceType === 'serial') return true;
+    if (details.deviceType === 'serial' || details.deviceType === 'audio') return true;
     return false;
   });
   win.webContents.session.on('select-serial-port', (event, portList, _webContents, callback) => {
@@ -2241,6 +2257,22 @@ function createWindow() {
 }
 
 function registerIpcHandlers() {
+  ipcMain.handle('media:request-mic', async () => {
+    try {
+      if (process.platform === 'darwin' && typeof systemPreferences?.askForMediaAccess === 'function') {
+        const granted = await systemPreferences.askForMediaAccess('microphone');
+        return { granted: Boolean(granted), status: granted ? 'granted' : 'denied' };
+      }
+      if (typeof systemPreferences?.getMediaAccessStatus === 'function') {
+        const status = systemPreferences.getMediaAccessStatus('microphone');
+        return { granted: status !== 'denied' && status !== 'restricted', status };
+      }
+      return { granted: true, status: 'granted' };
+    } catch (err) {
+      return { granted: true, status: 'unknown', error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
   ipcMain.handle('fs:get-storage-info', async () => {
     return { folderPath: getArduinoSimStorageDir() };
   });

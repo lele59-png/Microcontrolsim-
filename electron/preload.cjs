@@ -145,4 +145,8 @@ contextBridge.exposeInMainWorld('electronUpdater', {
   },
 });
 
+contextBridge.exposeInMainWorld('electronMedia', {
+  isElectron: true,
+  requestMicAccess: () => ipcRenderer.invoke('media:request-mic'),
+});
 

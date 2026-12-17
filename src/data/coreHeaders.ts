@@ -291,6 +291,89 @@ void esp_camera_fb_return(camera_fb_t *fb);
 #endif
 `,
   },
+  {
+    header: 'USB.h',
+    category: 'Hardware',
+    architectures: ['esp32'],
+    descriptionMs: 'USB OTG & Native CDC/HID untuk ESP32-S2 dan ESP32-S3 (USB.begin(), USBSerial).',
+    descriptionEn: 'Native USB OTG / CDC / HID support for ESP32-S2 and ESP32-S3 (USB.begin(), USBSerial).',
+    content: `#ifndef _USB_H_
+#define _USB_H_
+
+#include <Arduino.h>
+
+class ESPUSB {
+  public:
+    bool begin();
+    void productName(const char* name);
+    void manufacturerName(const char* name);
+    void serialNumber(const char* serial);
+};
+
+class USBCDC {
+  public:
+    void begin(unsigned long baud = 115200);
+    void end();
+    int available();
+    int read();
+    size_t write(uint8_t c);
+    size_t print(const String& s);
+    size_t println(const String& s);
+};
+
+extern ESPUSB USB;
+extern USBCDC USBSerial;
+
+#endif
+`,
+  },
+  {
+    header: 'esp_sleep.h',
+    category: 'Hardware',
+    architectures: ['esp32'],
+    descriptionMs: 'Pengurusan Deep Sleep & Light Sleep ESP32 / ESP32-S3 (timer, ext0/ext1, touch wakeup).',
+    descriptionEn: 'ESP32 / ESP32-S3 Deep & Light Sleep power management APIs.',
+    content: `#ifndef _ESP_SLEEP_H_
+#define _ESP_SLEEP_H_
+
+#include <stdint.h>
+typedef int esp_err_t;
+typedef int esp_sleep_wakeup_cause_t;
+#define ESP_SLEEP_WAKEUP_UNDEFINED 0
+#define ESP_SLEEP_WAKEUP_EXT0 2
+#define ESP_SLEEP_WAKEUP_EXT1 3
+#define ESP_SLEEP_WAKEUP_TIMER 4
+#define ESP_SLEEP_WAKEUP_TOUCHPAD 5
+#define ESP_SLEEP_WAKEUP_GPIO 7
+
+esp_err_t esp_sleep_enable_timer_wakeup(uint64_t time_in_us);
+esp_err_t esp_sleep_enable_ext0_wakeup(int gpio_num, int level);
+esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause(void);
+void esp_deep_sleep_start(void);
+esp_err_t esp_light_sleep_start(void);
+
+#endif
+`,
+  },
+  {
+    header: 'esp32-hal-rgb-led.h',
+    category: 'Hardware',
+    architectures: ['esp32'],
+    descriptionMs: 'Kawalan LED RGB terbina ESP32-S3 / C3 / C6 melalui rgbLedWrite & neopixelWrite.',
+    descriptionEn: 'Built-in addressable RGB LED helper for ESP32-S3 / C3 / C6 (rgbLedWrite, neopixelWrite).',
+    content: `#ifndef _ESP32_HAL_RGB_LED_H_
+#define _ESP32_HAL_RGB_LED_H_
+
+#include <stdint.h>
+#ifndef RGB_BUILTIN
+#define RGB_BUILTIN 48
+#endif
+void rgbLedWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+void neopixelWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue_val);
+
+#endif
+`,
+  },
 ];
 
 export function findCoreVirtualHeader(headerName: string): CoreHeaderVirtualFile | undefined {

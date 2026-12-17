@@ -4,6 +4,7 @@ import {
 } from '../data/defaultLibraries';
 import type {
   ArduinoLibrary,
+  BluetoothSupportMode,
   BoardDefinition,
   CompileDiagnostic,
   CompileResult,
@@ -23,6 +24,7 @@ export type ASTNode =
       kind: 'VarDecl';
       dataType: string;
       name: string;
+      structuredNames?: string[];
       init?: ASTNode | null;
       isArray?: boolean;
       arraySize?: ASTNode | null;
@@ -31,7 +33,15 @@ export type ASTNode =
       line: number;
     }
   | { kind: 'ExprStmt'; expression: ASTNode; line: number }
-  | { kind: 'If'; test: ASTNode; consequent: ASTNode; alternate?: ASTNode | null; line: number }
+  | {
+      kind: 'If';
+      init?: ASTNode | null;
+      test: ASTNode;
+      consequent: ASTNode;
+      alternate?: ASTNode | null;
+      isConstexpr?: boolean;
+      line: number;
+    }
   | {
       kind: 'For';
       init?: ASTNode | null;
@@ -39,6 +49,7 @@ export type ASTNode =
       update?: ASTNode | null;
       body: ASTNode;
       rangeVar?: string;
+      rangeTupleVars?: string[];
       rangeIter?: ASTNode;
       line: number;
     }
@@ -46,6 +57,7 @@ export type ASTNode =
   | { kind: 'Break'; line: number }
   | { kind: 'Continue'; line: number }
   | { kind: 'Return'; argument?: ASTNode | null; line: number }
+  | { kind: 'Lambda'; params: FuncParam[]; body: ASTNode[]; line: number }
   | { kind: 'Literal'; value: number | string | boolean; line: number }
   | { kind: 'ArrayLiteral'; elements: ASTNode[]; line: number }
   | { kind: 'Identifier'; name: string; line: number }
@@ -55,7 +67,8 @@ export type ASTNode =
   | { kind: 'Binary'; operator: string; left: ASTNode; right: ASTNode; line: number }
   | { kind: 'Ternary'; test: ASTNode; consequent: ASTNode; alternate: ASTNode; line: number }
   | { kind: 'Assign'; operator: string; left: ASTNode; right: ASTNode; line: number }
-  | { kind: 'Call'; callee: ASTNode; args: ASTNode[]; line: number };
+  | { kind: 'Call'; callee: ASTNode; args: ASTNode[]; line: number }
+  | { kind: 'NewExpr'; className: string; args: ASTNode[]; isArray?: boolean; arraySize?: ASTNode | null; line: number };
 
 export interface ClassDefPayload {
   name: string;
@@ -94,6 +107,12 @@ const TYPE_QUALIFIERS = new Set([
   'extern',
   'inline',
   'constexpr',
+  'consteval',
+  'constinit',
+  'mutable',
+  'register',
+  'thread_local',
+  'typename',
   'virtual',
   'PROGMEM',
   'IRAM_ATTR',
@@ -102,6 +121,7 @@ const TYPE_QUALIFIERS = new Set([
 
 const BASE_TYPES = new Set([
   'void',
+  'auto',
   'int',
   'long',
   'short',
@@ -117,9 +137,23 @@ const BASE_TYPES = new Set([
   'uint8_t',
   'uint16_t',
   'uint32_t',
+  'uint64_t',
   'int8_t',
   'int16_t',
   'int32_t',
+  'int64_t',
+  'intptr_t',
+  'uintptr_t',
+  'vector',
+  'array',
+  'string',
+  'pair',
+  'tuple',
+  'optional',
+  'map',
+  'unordered_map',
+  'set',
+  'function',
   'Servo',
   'LiquidCrystal',
   'LiquidCrystal_I2C',
@@ -153,6 +187,25 @@ const BASE_TYPES = new Set([
   'BLEBeacon',
   'BLEAdvertisementData',
   'BLE2902',
+  'BLEScan',
+  'BLEScanResults',
+  'BLEAdvertisedDevice',
+  'BLEClient',
+  'BLERemoteService',
+  'BLERemoteCharacteristic',
+  'BLECharacteristicCallbacks',
+  'BLEServerCallbacks',
+  'NimBLEDevice',
+  'NimBLEServer',
+  'NimBLEService',
+  'NimBLECharacteristic',
+  'NimBLEAdvertising',
+  'NimBLEScan',
+  'ESPUSB',
+  'USBCDC',
+  'HWCDC',
+  'USBHIDKeyboard',
+  'USBHIDMouse',
   'WebSocketsClient',
   'LedControl',
   'TM1637Display',
@@ -186,6 +239,17 @@ const BASE_TYPES = new Set([
   'TwoWire',
   'SPIClass',
   'SPISettings',
+  'esp_err_t',
+  'esp_chip_info_t',
+  'esp_sleep_wakeup_cause_t',
+  'gpio_num_t',
+  'ledc_channel_t',
+  'ledc_timer_t',
+  'adc_attenuation_t',
+  'TaskHandle_t',
+  'QueueHandle_t',
+  'SemaphoreHandle_t',
+  'TickType_t',
 ]);
 
 const CORE_BUILTIN_HEADERS = new Set([
@@ -210,10 +274,33 @@ const CORE_BUILTIN_HEADERS = new Set([
   'littlefs.h',
   'preferences.h',
   'esp.h',
+  'usb.h',
+  'usbcdc.h',
+  'usbhidkeyboard.h',
+  'usbhidmouse.h',
   'wificlient.h',
   'wifiserver.h',
   'ticker.h',
   'functionalinterrupt.h',
+  'vector',
+  'array',
+  'string',
+  'algorithm',
+  'functional',
+  'memory',
+  'cstdint',
+  'cmath',
+  'cstdlib',
+  'cstring',
+  'cstdio',
+  'optional',
+  'tuple',
+  'utility',
+  'map',
+  'unordered_map',
+  'set',
+  'numeric',
+  'type_traits',
   'avr/pgmspace.h',
   'avr/io.h',
   'avr/interrupt.h',
@@ -224,7 +311,22 @@ const CORE_BUILTIN_HEADERS = new Set([
   'esp_system.h',
   'esp_err.h',
   'esp_log.h',
+  'esp_sleep.h',
+  'esp_chip_info.h',
+  'esp_adc_cal.h',
+  'esp_mac.h',
+  'esp_random.h',
+  'esp_timer.h',
+  'esp_flash.h',
+  'esp_psram.h',
   'esp_camera.h',
+  'esp32-hal-ledc.h',
+  'esp32-hal-rgb-led.h',
+  'esp32-hal-gpio.h',
+  'esp32-hal-adc.h',
+  'driver/ledc.h',
+  'driver/adc.h',
+  'driver/gpio.h',
   'driver/i2s.h',
   'freertos/freertos.h',
   'freertos/task.h',
@@ -327,6 +429,134 @@ function evalPreprocExpr(expr: string, defines: Record<string, string>): boolean
   return orParts.some((orPart) => orPart.split('&&').every((andPart) => evalSingle(andPart)));
 }
 
+export function splitConcatenatedPreprocessorLines(
+  source: string
+): Array<{ text: string; lineNum: number }> {
+  const rawLines = source.split(/\r?\n/);
+  const result: Array<{ text: string; lineNum: number }> = [];
+  let inBlockComment = false;
+  let inRawStrDelim: string | null = null;
+  const ppKeywordRe = /^#\s*(?:include|define|undef|ifdef|ifndef|if|elif|else|endif|pragma|error|warning)\b/;
+  const incFullRe = /^(#\s*include\s*(?:<[^>]+>|"[^"]+"))/;
+  const defStrFullRe = /^(#\s*define\s+[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?\s+"(?:\\.|[^"\\])*")/;
+
+  for (let li = 0; li < rawLines.length; li++) {
+    const raw = rawLines[li];
+    const lineNum = li + 1;
+
+    if (!raw.includes('#') && !inBlockComment && inRawStrDelim === null) {
+      result.push({ text: raw, lineNum });
+      continue;
+    }
+
+    let segStart = 0;
+    let i = 0;
+    while (i < raw.length) {
+      if (inRawStrDelim !== null) {
+        const closeSeq = `)${inRawStrDelim}"`;
+        const closeIdx = raw.indexOf(closeSeq, i);
+        if (closeIdx !== -1) {
+          i = closeIdx + closeSeq.length;
+          inRawStrDelim = null;
+        } else {
+          i = raw.length;
+        }
+        continue;
+      }
+      if (inBlockComment) {
+        if (raw[i] === '*' && raw[i + 1] === '/') {
+          inBlockComment = false;
+          i += 2;
+        } else {
+          i++;
+        }
+        continue;
+      }
+      if (raw[i] === '/' && raw[i + 1] === '*') {
+        inBlockComment = true;
+        i += 2;
+        continue;
+      }
+      if (raw[i] === '/' && raw[i + 1] === '/') {
+        break;
+      }
+      if (raw[i] === 'R' && raw[i + 1] === '"') {
+        const delimMatch = raw.slice(i + 2).match(/^([^\s()\\]{0,16})\(/);
+        if (delimMatch) {
+          const delim = delimMatch[1];
+          const closeSeq = `)${delim}"`;
+          const contentStart = i + 2 + delim.length + 1;
+          const endIdx = raw.indexOf(closeSeq, contentStart);
+          if (endIdx !== -1) {
+            i = endIdx + closeSeq.length;
+            continue;
+          } else {
+            inRawStrDelim = delim;
+            i = raw.length;
+            continue;
+          }
+        }
+      }
+      if (
+        raw[i] === "'" &&
+        i > 0 &&
+        /[0-9a-fA-F]/.test(raw[i - 1]) &&
+        /[0-9a-fA-F]/.test(raw[i + 1] ?? '')
+      ) {
+        i++;
+        continue;
+      }
+      if (raw[i] === '"' || raw[i] === "'") {
+        const q = raw[i];
+        i++;
+        while (i < raw.length && raw[i] !== q) {
+          if (raw[i] === '\\' && i + 1 < raw.length) i++;
+          i++;
+        }
+        if (i < raw.length) i++;
+        continue;
+      }
+      if (raw[i] === '#' && ppKeywordRe.test(raw.slice(i))) {
+        if (i > segStart && raw.slice(segStart, i).trim().length > 0) {
+          result.push({ text: raw.slice(segStart, i), lineNum });
+          segStart = i;
+        }
+        const incM = raw.slice(i).match(incFullRe);
+        if (incM) {
+          const endInc = i + incM[1].length;
+          const afterInc = raw.slice(endInc);
+          if (afterInc.trim().length > 0 && !/^\s*\/\//.test(afterInc) && !/^\s*\/\*/.test(afterInc)) {
+            result.push({ text: raw.slice(segStart, endInc), lineNum });
+            segStart = endInc;
+            i = endInc;
+            continue;
+          }
+        }
+        const defStrM = raw.slice(i).match(defStrFullRe);
+        if (defStrM) {
+          const endDef = i + defStrM[1].length;
+          const afterDef = raw.slice(endDef);
+          const trimmedAfter = afterDef.trim();
+          const immediateIdent = /^[A-Za-z_~]/.test(afterDef);
+          const trailingCodeStmt =
+            trimmedAfter.length > 0 &&
+            !/^(\/\/|\/\*|["'+),;?:=&|!<>\-\*\/])/.test(trimmedAfter) &&
+            (/[;{]/.test(trimmedAfter) || /^#/.test(trimmedAfter));
+          if (immediateIdent || trailingCodeStmt) {
+            result.push({ text: raw.slice(segStart, endDef), lineNum });
+            segStart = endDef;
+            i = endDef;
+            continue;
+          }
+        }
+      }
+      i++;
+    }
+    result.push({ text: raw.slice(segStart), lineNum });
+  }
+  return result;
+}
+
 function tokenizeCpp(
   source: string,
   fileName: string,
@@ -341,9 +571,10 @@ function tokenizeCpp(
   const includes: IncludeDirective[] = [];
   const defines: Record<string, string> = { ...presetDefines };
 
-  const lines = source.split(/\r?\n/);
-  const cleanedLines: string[] = [];
+  const rawLineEntries = splitConcatenatedPreprocessorLines(source);
+  const cleanedLines: Array<{ text: string; lineNum: number }> = [];
   let inBlockComment = false;
+  let inRawStrDelim: string | null = null;
   const ppStack: Array<{ parentActive: boolean; branchTaken: boolean; curActive: boolean }> = [];
   const isCodeActive = () => (ppStack.length === 0 ? true : ppStack[ppStack.length - 1].curActive);
 
@@ -355,10 +586,24 @@ function tokenizeCpp(
   const ifRegex = /^#\s*if\s+(.+)$/;
   const elifRegex = /^#\s*elif\s+(.+)$/;
 
-  for (const raw of lines) {
+  for (const { text: raw, lineNum } of rawLineEntries) {
     let out = '';
     let i = 0;
     while (i < raw.length) {
+      if (inRawStrDelim !== null) {
+        const closeSeq = `)${inRawStrDelim}"`;
+        const closeIdx = raw.indexOf(closeSeq, i);
+        if (closeIdx !== -1) {
+          const inner = raw.slice(i, closeIdx).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          out += `${inner}"`;
+          i = closeIdx + closeSeq.length;
+          inRawStrDelim = null;
+        } else {
+          out += ' ';
+          i = raw.length;
+        }
+        continue;
+      }
       if (inBlockComment) {
         if (raw[i] === '*' && raw[i + 1] === '/') {
           inBlockComment = false;
@@ -379,6 +624,38 @@ function tokenizeCpp(
       if (raw[i] === '/' && raw[i + 1] === '/') {
         break;
       }
+      // C++11 multi-line or single-line raw string literal R"delim(...)delim"
+      if (raw[i] === 'R' && raw[i + 1] === '"') {
+        const delimMatch = raw.slice(i + 2).match(/^([^\s()\\]{0,16})\(/);
+        if (delimMatch) {
+          const delim = delimMatch[1];
+          const closeSeq = `)${delim}"`;
+          const contentStart = i + 2 + delim.length + 1;
+          const endIdx = raw.indexOf(closeSeq, contentStart);
+          if (endIdx !== -1) {
+            const inner = raw.slice(contentStart, endIdx).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+            out += `"${inner}"`;
+            i = endIdx + closeSeq.length;
+            continue;
+          } else {
+            // Spans multiple lines — emit empty/placeholder string opener across lines
+            out += '"';
+            inRawStrDelim = delim;
+            i = raw.length;
+            continue;
+          }
+        }
+      }
+      if (
+        raw[i] === "'" &&
+        i > 0 &&
+        /[0-9a-fA-F]/.test(raw[i - 1]) &&
+        /[0-9a-fA-F]/.test(raw[i + 1] ?? '')
+      ) {
+        // C++14/17 digit separator inside numeric literal (e.g. 1'000'000)
+        out += raw[i++];
+        continue;
+      }
       if (raw[i] === '"' || raw[i] === "'") {
         const q = raw[i];
         out += raw[i++];
@@ -395,7 +672,6 @@ function tokenizeCpp(
     }
 
     const trimmed = out.trim();
-    const lineNum = cleanedLines.length + 1;
     if (trimmed.startsWith('#')) {
       const ifdefMatch = trimmed.match(ifdefRegex);
       const ifndefMatch = trimmed.match(ifndefRegex);
@@ -449,15 +725,15 @@ function tokenizeCpp(
           }
         }
       }
-      cleanedLines.push('');
+      cleanedLines.push({ text: '', lineNum });
     } else {
-      cleanedLines.push(isCodeActive() ? out : '');
+      cleanedLines.push({ text: isCodeActive() ? out : '', lineNum });
     }
   }
 
   for (let li = 0; li < cleanedLines.length; li++) {
-    const lineNum = li + 1;
-    const text = cleanedLines[li];
+    const lineNum = cleanedLines[li].lineNum;
+    const text = cleanedLines[li].text;
     let i = 0;
     while (i < text.length) {
       const ch = text[i];
@@ -466,6 +742,22 @@ function tokenizeCpp(
         continue;
       }
       const col = i + 1;
+
+      // C++11 raw string literal R"(...)" or R"tag(...)tag"
+      if (ch === 'R' && text[i + 1] === '"') {
+        const delimMatch = text.slice(i + 2).match(/^([^\s()\\]{0,16})\(/);
+        if (delimMatch) {
+          const delim = delimMatch[1];
+          const closeSeq = `)${delim}"`;
+          const contentStart = i + 2 + delim.length + 1;
+          const endIdx = text.indexOf(closeSeq, contentStart);
+          if (endIdx !== -1) {
+            tokens.push({ kind: 'STR', value: text.slice(contentStart, endIdx), line: lineNum, col });
+            i = endIdx + closeSeq.length;
+            continue;
+          }
+        }
+      }
 
       if (ch === '"' || ch === "'") {
         const q = ch;
@@ -510,20 +802,45 @@ function tokenizeCpp(
         const start = i;
         if (ch === '0' && (text[i + 1] === 'x' || text[i + 1] === 'X')) {
           i += 2;
-          while (i < text.length && /[0-9a-fA-F]/.test(text[i])) i++;
+          while (
+            i < text.length &&
+            (/[0-9a-fA-F]/.test(text[i]) || (text[i] === "'" && /[0-9a-fA-F]/.test(text[i + 1] ?? '')))
+          ) {
+            i++;
+          }
         } else if (ch === '0' && (text[i + 1] === 'b' || text[i + 1] === 'B')) {
           i += 2;
-          while (i < text.length && /[01]/.test(text[i])) i++;
+          while (
+            i < text.length &&
+            (/[01]/.test(text[i]) || (text[i] === "'" && /[01]/.test(text[i + 1] ?? '')))
+          ) {
+            i++;
+          }
         } else {
-          while (i < text.length && /[0-9.]/.test(text[i])) i++;
+          while (
+            i < text.length &&
+            (/[0-9.]/.test(text[i]) || (text[i] === "'" && /[0-9]/.test(text[i + 1] ?? '')))
+          ) {
+            i++;
+          }
           if (i < text.length && (text[i] === 'e' || text[i] === 'E')) {
             i++;
             if (text[i] === '+' || text[i] === '-') i++;
-            while (i < text.length && /[0-9]/.test(text[i])) i++;
+            while (
+              i < text.length &&
+              (/[0-9]/.test(text[i]) || (text[i] === "'" && /[0-9]/.test(text[i + 1] ?? '')))
+            ) {
+              i++;
+            }
           }
         }
         while (i < text.length && /[uUlLfF]/.test(text[i])) i++;
-        tokens.push({ kind: 'NUM', value: text.slice(start, i), line: lineNum, col });
+        tokens.push({
+          kind: 'NUM',
+          value: text.slice(start, i).replace(/'/g, ''),
+          line: lineNum,
+          col,
+        });
         continue;
       }
 
@@ -552,7 +869,8 @@ function tokenizeCpp(
     }
   }
 
-  tokens.push({ kind: 'EOF', value: '', line: lines.length || 1, col: 1 });
+  const lastLineNum = rawLineEntries[rawLineEntries.length - 1]?.lineNum ?? 1;
+  tokens.push({ kind: 'EOF', value: '', line: lastLineNum, col: 1 });
   return { tokens, includes, defines };
 }
 
@@ -614,15 +932,56 @@ class CppParser {
     return false;
   }
 
+  private skipCppAttributes(): void {
+    while (
+      this.cur().kind === 'PUNC' &&
+      this.cur().value === '[' &&
+      this.cur(1).kind === 'PUNC' &&
+      this.cur(1).value === '['
+    ) {
+      this.next();
+      this.next();
+      let depth = 2;
+      while (this.cur().kind !== 'EOF' && depth > 0) {
+        const tk = this.next();
+        if (tk.kind === 'PUNC' && tk.value === '[') depth++;
+        else if (tk.kind === 'PUNC' && tk.value === ']') depth--;
+      }
+    }
+  }
+
   private isTypeStart(idx = this.pos): boolean {
-    const t = this.tokens[idx];
+    let cursor = idx;
+    while (
+      this.tokens[cursor]?.kind === 'PUNC' &&
+      this.tokens[cursor]?.value === '[' &&
+      this.tokens[cursor + 1]?.kind === 'PUNC' &&
+      this.tokens[cursor + 1]?.value === '['
+    ) {
+      cursor += 2;
+      let d = 2;
+      while (cursor < this.tokens.length && this.tokens[cursor].kind !== 'EOF' && d > 0) {
+        if (this.tokens[cursor].value === '[') d++;
+        else if (this.tokens[cursor].value === ']') d--;
+        cursor++;
+      }
+    }
+    const t = this.tokens[cursor];
     if (!t || t.kind !== 'ID') return false;
-    const nextTok = this.tokens[idx + 1];
+    const nextTok = this.tokens[cursor + 1];
     if (
       nextTok?.kind === 'PUNC' &&
       (nextTok.value === '.' || nextTok.value === '->' || nextTok.value === '=')
     ) {
       return false;
+    }
+    // Qualified STL / namespace types: std::vector<int>, fs::FS, arduino::String
+    if (nextTok?.kind === 'PUNC' && nextTok.value === '::') {
+      const qualified = this.tokens[cursor + 2];
+      const afterQ = this.tokens[cursor + 3];
+      if (qualified?.kind === 'ID' && (BASE_TYPES.has(qualified.value) || this.extraTypes.has(qualified.value) || afterQ?.value === '<')) {
+        return afterQ?.value !== '(';
+      }
     }
     if (TYPE_QUALIFIERS.has(t.value) || BASE_TYPES.has(t.value)) {
       return true;
@@ -631,30 +990,64 @@ class CppParser {
       return Boolean(
         nextTok &&
           (nextTok.kind === 'ID' ||
-            (nextTok.kind === 'PUNC' && (nextTok.value === '*' || nextTok.value === '&')))
+            (nextTok.kind === 'PUNC' &&
+              (nextTok.value === '*' || nextTok.value === '&' || nextTok.value === '<')))
       );
     }
     return false;
   }
 
   private parseTypeName(): string {
+    this.skipCppAttributes();
     const parts: string[] = [];
     while (this.cur().kind === 'ID' && TYPE_QUALIFIERS.has(this.cur().value)) {
+      const val = this.cur().value;
+      if (
+        (val === 'unsigned' || val === 'signed') &&
+        !(
+          this.cur(1).kind === 'ID' &&
+          ['int', 'long', 'short', 'char'].includes(this.cur(1).value)
+        )
+      ) {
+        break;
+      }
       parts.push(this.next().value);
     }
     if (this.cur().kind === 'ID') {
-      const base = this.next().value;
+      let base = this.next().value;
+      while (this.matchPunc('::') && this.cur().kind === 'ID') {
+        base = `${base}::${this.next().value}`;
+      }
       parts.push(base);
       if (
-        (base === 'unsigned' || base === 'long' || base === 'short') &&
+        (base === 'unsigned' ||
+          base === 'long' ||
+          base === 'short' ||
+          base === 'signed' ||
+          parts.includes('unsigned') ||
+          parts.includes('signed')) &&
         this.cur().kind === 'ID' &&
-        BASE_TYPES.has(this.cur().value)
+        ['int', 'long', 'short', 'char', 'double'].includes(this.cur().value)
       ) {
-        parts.push(this.next().value);
+        while (
+          this.cur().kind === 'ID' &&
+          ['int', 'long', 'short', 'char', 'double'].includes(this.cur().value)
+        ) {
+          parts.push(this.next().value);
+        }
+      }
+      if (this.cur().kind === 'PUNC' && this.cur().value === '<') {
+        this.skipAngleTemplate();
+        while (this.matchPunc('::') && this.cur().kind === 'ID') {
+          parts.push(`::${this.next().value}`);
+          if (this.cur().kind === 'PUNC' && this.cur().value === '<') {
+            this.skipAngleTemplate();
+          }
+        }
       }
     }
-    while (this.matchPunc('*') || this.matchPunc('&')) {
-      // pointer/reference suffix
+    while (this.matchPunc('*') || this.matchPunc('&') || this.matchPunc('&&')) {
+      // pointer / lvalue or rvalue reference suffix
     }
     while (this.cur().kind === 'ID' && TYPE_QUALIFIERS.has(this.cur().value)) {
       this.next(); // trailing PROGMEM / const
@@ -753,8 +1146,12 @@ class CppParser {
     while (this.cur().kind !== 'EOF') {
       const t = this.next();
       if (t.kind === 'PUNC' && t.value === '<') depth++;
+      else if (t.kind === 'PUNC' && t.value === '<<') depth += 2;
       else if (t.kind === 'PUNC' && t.value === '>') {
         depth--;
+        if (depth <= 0) break;
+      } else if (t.kind === 'PUNC' && t.value === '>>') {
+        depth -= 2;
         if (depth <= 0) break;
       }
     }
@@ -857,11 +1254,163 @@ class CppParser {
     this.matchPunc(';');
   }
 
+  private parseEnumDecl(body: ASTNode[], line: number): void {
+    const isScoped = this.matchId('class') || this.matchId('struct');
+    let enumName = '';
+    if (this.cur().kind === 'ID') {
+      enumName = this.next().value;
+      this.extraTypes.add(enumName);
+    }
+    if (this.matchPunc(':')) {
+      this.parseTypeName();
+    }
+    if (!this.matchPunc('{')) {
+      this.matchPunc(';');
+      return;
+    }
+    let nextVal = 0;
+    const enumEntries: Array<{ name: string; valNode: ASTNode; ln: number }> = [];
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+      if (this.cur().kind !== 'ID') {
+        this.next();
+        continue;
+      }
+      const ln = this.cur().line;
+      const itemName = this.next().value;
+      let valNode: ASTNode = { kind: 'Literal', value: nextVal, line: ln };
+      if (this.matchPunc('=')) {
+        valNode = this.parseExpr();
+        if (valNode.kind === 'Literal' && typeof valNode.value === 'number') {
+          nextVal = valNode.value + 1;
+        } else {
+          nextVal++;
+        }
+      } else {
+        nextVal++;
+      }
+      enumEntries.push({ name: itemName, valNode, ln });
+      if (!isScoped) {
+        body.push({
+          kind: 'VarDecl',
+          dataType: 'const int',
+          name: itemName,
+          init: valNode,
+          line: ln,
+        });
+      }
+      if (!this.matchPunc(',')) break;
+    }
+    this.expectPunc('}');
+    if (this.cur().kind === 'ID') {
+      const varName = this.next().value;
+      body.push(...this.parseVarDeclRest(enumName || 'int', varName, line, true));
+    } else {
+      this.matchPunc(';');
+    }
+    if (isScoped && enumName && enumEntries.length > 0) {
+      body.push({
+        kind: 'VarDecl',
+        dataType: 'var',
+        name: enumName,
+        init: { kind: 'ArrayLiteral', elements: [], line },
+        line,
+      });
+      for (const entry of enumEntries) {
+        body.push({
+          kind: 'ExprStmt',
+          expression: {
+            kind: 'Assign',
+            operator: '=',
+            left: {
+              kind: 'Member',
+              obj: { kind: 'Identifier', name: enumName, line: entry.ln },
+              property: entry.name,
+              line: entry.ln,
+            },
+            right: entry.valNode,
+            line: entry.ln,
+          },
+          line: entry.ln,
+        });
+      }
+    }
+  }
+
+  private parseUsingOrTypedef(isUsing: boolean): void {
+    if (isUsing) {
+      if (this.matchId('namespace')) {
+        this.skipToSemi();
+        return;
+      }
+      if (this.cur().kind === 'ID') {
+        const aliasName = this.cur().value;
+        if (this.cur(1).kind === 'PUNC' && this.cur(1).value === '=') {
+          this.extraTypes.add(aliasName);
+        }
+      }
+      this.skipToSemi();
+      return;
+    }
+    // typedef ... AliasName;
+    if (this.matchId('struct') || this.matchId('class') || this.matchId('enum')) {
+      this.skipBraceOrSemi();
+      return;
+    }
+    let lastId = '';
+    while (this.cur().kind !== 'EOF' && !this.matchPunc(';')) {
+      const tk = this.next();
+      if (tk.kind === 'ID') lastId = tk.value;
+    }
+    if (lastId) this.extraTypes.add(lastId);
+  }
+
+  private parseStructuredBindingDecl(
+    dataType: string,
+    line: number,
+    expectSemi: boolean
+  ): Extract<ASTNode, { kind: 'VarDecl' }> {
+    this.expectPunc('[');
+    const names: string[] = [];
+    while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ']')) {
+      if (this.cur().kind === 'ID') {
+        names.push(this.next().value);
+      } else {
+        this.next();
+      }
+      if (!this.matchPunc(',')) break;
+    }
+    this.expectPunc(']');
+    let init: ASTNode | null = null;
+    if (this.matchPunc('=')) {
+      init = this.parseExpr();
+    } else if (this.matchPunc('{')) {
+      const elems: ASTNode[] = [];
+      while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === '}')) {
+        elems.push(this.parseExpr());
+        if (!this.matchPunc(',')) break;
+      }
+      this.expectPunc('}');
+      init = { kind: 'ArrayLiteral', elements: elems, line };
+    }
+    if (expectSemi) {
+      this.expectPunc(';', `Dijangka ';' selepas pengisytiharan '${names.join(', ')}'.`);
+    }
+    return {
+      kind: 'VarDecl',
+      dataType,
+      name: names[0] ?? '_tuple',
+      structuredNames: names,
+      init,
+      line,
+    };
+  }
+
   parseProgram(): Extract<ASTNode, { kind: 'Program' }> {
     const body: ASTNode[] = [];
     let namespaceDepth = 0;
     while (this.cur().kind !== 'EOF') {
       try {
+        this.skipCppAttributes();
         if (this.matchPunc(';')) continue;
         if (namespaceDepth > 0 && this.matchPunc('}')) {
           namespaceDepth--;
@@ -869,6 +1418,10 @@ class CppParser {
         }
         if (this.matchId('template')) {
           this.skipAngleTemplate();
+          continue;
+        }
+        if (this.matchId('static_assert')) {
+          this.skipToSemi();
           continue;
         }
         if (this.matchId('namespace')) {
@@ -887,11 +1440,15 @@ class CppParser {
           continue;
         }
         if (this.matchId('enum')) {
-          this.skipBraceOrSemi();
+          this.parseEnumDecl(body, this.cur().line);
           continue;
         }
-        if (this.matchId('typedef') || this.matchId('using')) {
-          this.skipToSemi();
+        if (this.matchId('using')) {
+          this.parseUsingOrTypedef(true);
+          continue;
+        }
+        if (this.matchId('typedef')) {
+          this.parseUsingOrTypedef(false);
           continue;
         }
 
@@ -924,6 +1481,10 @@ class CppParser {
           const savedPos = this.pos;
           const line = this.cur().line;
           const typeName = this.parseTypeName();
+          if (this.cur().kind === 'PUNC' && this.cur().value === '[') {
+            body.push(this.parseStructuredBindingDecl(typeName, line, true));
+            continue;
+          }
           if (this.cur().kind !== 'ID') {
             this.pos = savedPos;
             const t = this.next();
@@ -1146,6 +1707,29 @@ class CppParser {
           } else {
             init = this.parseExpr();
           }
+        } else if (this.matchPunc('{')) {
+          // C++11 uniform brace initialization: int x{5}; / vector<int> v{1,2,3}; / int a[]{1,2};
+          const elems: ASTNode[] = [];
+          while (
+            this.cur().kind !== 'EOF' &&
+            !(this.cur().kind === 'PUNC' && this.cur().value === '}')
+          ) {
+            elems.push(this.parseExpr());
+            if (!this.matchPunc(',')) break;
+          }
+          this.expectPunc('}');
+          const isContainerOrArray =
+            isArray || /\b(vector|array|CRGB|uint|int)\b/.test(dataType) && elems.length > 1;
+          if (isArray || isContainerOrArray || /\b(vector|array)\b/.test(dataType)) {
+            isArray = true;
+            arrayElements = elems;
+          } else if (elems.length === 1) {
+            init = elems[0];
+          } else if (elems.length === 0) {
+            init = { kind: 'Literal', value: 0, line };
+          } else {
+            ctorArgs = elems;
+          }
         }
       }
 
@@ -1188,6 +1772,7 @@ class CppParser {
   }
 
   private parseStatement(): ASTNode | null {
+    this.skipCppAttributes();
     if (this.cur().kind === 'EOF') return null;
     if (this.matchPunc(';')) return null;
     const line = this.cur().line;
@@ -1195,8 +1780,27 @@ class CppParser {
     if (this.cur().kind === 'PUNC' && this.cur().value === '{') {
       return this.parseBlock();
     }
+    if (this.matchId('static_assert')) {
+      this.skipToSemi();
+      return null;
+    }
+    if (this.matchId('using')) {
+      this.parseUsingOrTypedef(true);
+      return null;
+    }
+    if (this.matchId('typedef')) {
+      this.parseUsingOrTypedef(false);
+      return null;
+    }
+    if (this.matchId('enum')) {
+      const enumStmts: ASTNode[] = [];
+      this.parseEnumDecl(enumStmts, line);
+      return enumStmts.length > 0 ? { kind: 'Block', statements: enumStmts, line } : null;
+    }
     if (this.matchId('if')) {
+      const isConstexpr = this.matchId('constexpr');
       this.expectPunc('(');
+      let initNode: ASTNode | null = null;
       let test: ASTNode;
       if (this.cur().kind === 'PUNC' && this.cur().value === ')') {
         this.errors.push({
@@ -1207,15 +1811,43 @@ class CppParser {
           message: "Dijangka ungkapan syarat di dalam 'if (...)'.",
         });
         test = { kind: 'Literal', value: false, line };
+      } else if (this.isTypeStart()) {
+        const dt = this.parseTypeName();
+        if (this.cur().kind === 'PUNC' && this.cur().value === '[') {
+          initNode = this.parseStructuredBindingDecl(dt, line, false);
+        } else {
+          const nm = this.cur().kind === 'ID' ? this.next().value : '_ifvar';
+          initNode = this.parseVarDeclRest(dt, nm, line, false)[0] ?? null;
+        }
+        if (this.matchPunc(';')) {
+          test =
+            this.cur().kind === 'PUNC' && this.cur().value === ')'
+              ? { kind: 'Literal', value: true, line }
+              : this.parseExpr();
+        } else {
+          test =
+            initNode && initNode.kind === 'VarDecl'
+              ? { kind: 'Identifier', name: initNode.name, line }
+              : { kind: 'Literal', value: true, line };
+        }
       } else {
-        test = this.parseExpr();
+        const firstExpr = this.parseExpr();
+        if (this.matchPunc(';')) {
+          initNode = { kind: 'ExprStmt', expression: firstExpr, line };
+          test =
+            this.cur().kind === 'PUNC' && this.cur().value === ')'
+              ? { kind: 'Literal', value: true, line }
+              : this.parseExpr();
+        } else {
+          test = firstExpr;
+        }
       }
       this.expectPunc(')');
       const consequent = this.parseStatement() ?? { kind: 'Block', statements: [], line };
       const alternate = this.matchId('else')
         ? this.parseStatement() ?? { kind: 'Block', statements: [], line }
         : null;
-      return { kind: 'If', test, consequent, alternate, line };
+      return { kind: 'If', init: initNode, test, consequent, alternate, isConstexpr, line };
     }
     if (this.matchId('else')) {
       this.errors.push({
@@ -1233,12 +1865,58 @@ class CppParser {
       if (!this.matchPunc(';')) {
         if (this.isTypeStart()) {
           const dt = this.parseTypeName();
+          // C++17 structured binding range-based for: for (auto [k, v] : items)
+          if (this.cur().kind === 'PUNC' && this.cur().value === '[') {
+            this.next(); // '['
+            const tupleNames: string[] = [];
+            while (
+              this.cur().kind !== 'EOF' &&
+              !(this.cur().kind === 'PUNC' && this.cur().value === ']')
+            ) {
+              if (this.cur().kind === 'ID') tupleNames.push(this.next().value);
+              else this.next();
+              if (!this.matchPunc(',')) break;
+            }
+            this.expectPunc(']');
+            if (this.matchPunc(':')) {
+              const rangeIter = this.parseExpr();
+              this.expectPunc(')');
+              const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+              return {
+                kind: 'For',
+                rangeVar: tupleNames[0] ?? '_item',
+                rangeTupleVars: tupleNames,
+                rangeIter,
+                body,
+                line,
+              };
+            }
+          }
           const nm = this.cur().kind === 'ID' ? this.next().value : 'i';
+          // C++11/17 range-based for: for (auto x : container) / for (int p : {2,4,5})
+          if (this.matchPunc(':')) {
+            const rangeIter = this.parseExpr();
+            this.expectPunc(')');
+            const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+            return { kind: 'For', rangeVar: nm, rangeIter, body, line };
+          }
           init = this.parseVarDeclRest(dt, nm, line, false)[0] ?? null;
+          this.expectPunc(';');
+        } else if (
+          this.cur().kind === 'ID' &&
+          this.cur(1).kind === 'PUNC' &&
+          this.cur(1).value === ':'
+        ) {
+          const nm = this.next().value;
+          this.next(); // ':'
+          const rangeIter = this.parseExpr();
+          this.expectPunc(')');
+          const body = this.parseStatement() ?? { kind: 'Block', statements: [], line };
+          return { kind: 'For', rangeVar: nm, rangeIter, body, line };
         } else {
           init = this.parseExpr();
+          this.expectPunc(';');
         }
-        this.expectPunc(';');
       }
       let test: ASTNode | null = null;
       if (!this.matchPunc(';')) {
@@ -1288,6 +1966,9 @@ class CppParser {
     }
     if (this.isTypeStart()) {
       const dt = this.parseTypeName();
+      if (this.cur().kind === 'PUNC' && this.cur().value === '[') {
+        return this.parseStructuredBindingDecl(dt, line, true);
+      }
       if (this.cur().kind === 'ID') {
         const nm = this.next().value;
         const decls = this.parseVarDeclRest(dt, nm, line, true);
@@ -1301,7 +1982,23 @@ class CppParser {
 
   private parseSwitchAsIf(line: number): ASTNode {
     this.expectPunc('(');
-    const disc = this.parseExpr();
+    let initNode: ASTNode | null = null;
+    let disc: ASTNode;
+    if (this.isTypeStart()) {
+      const dt = this.parseTypeName();
+      const nm = this.cur().kind === 'ID' ? this.next().value : '_swvar';
+      initNode = this.parseVarDeclRest(dt, nm, line, false)[0] ?? null;
+      this.expectPunc(';');
+      disc = this.parseExpr();
+    } else {
+      const first = this.parseExpr();
+      if (this.matchPunc(';')) {
+        initNode = { kind: 'ExprStmt', expression: first, line };
+        disc = this.parseExpr();
+      } else {
+        disc = first;
+      }
+    }
     this.expectPunc(')');
     this.expectPunc('{');
 
@@ -1357,7 +2054,7 @@ class CppParser {
       const block: ASTNode = { kind: 'Block', statements: b.stmts, line };
       chain = { kind: 'If', test: combinedTest, consequent: block, alternate: chain, line };
     }
-    return chain;
+    return initNode ? { kind: 'Block', statements: [initNode, chain], line } : chain;
   }
 
   private parseExpr(): ASTNode {
@@ -1501,6 +2198,12 @@ class CppParser {
       }
       this.pos = saved;
     }
+    if (c.kind === 'ID' && c.value === 'delete') {
+      this.next();
+      if (this.matchPunc('[')) this.matchPunc(']');
+      const arg = this.parseUnary();
+      return { kind: 'Unary', operator: 'delete', argument: arg, prefix: true, line: c.line };
+    }
     if (c.kind === 'PUNC' && ['!', '-', '+', '~', '++', '--', '&', '*'].includes(c.value)) {
       const op = this.next().value;
       const arg = this.parseUnary();
@@ -1568,6 +2271,30 @@ class CppParser {
       if (c.value === 'true') return { kind: 'Literal', value: true, line: c.line };
       if (c.value === 'false') return { kind: 'Literal', value: false, line: c.line };
       if (c.value === 'NULL' || c.value === 'nullptr') return { kind: 'Literal', value: 0, line: c.line };
+      if (c.value === 'new') {
+        let className = this.cur().kind === 'ID' ? this.next().value : 'Object';
+        while (this.matchPunc('::') && this.cur().kind === 'ID') {
+          className = `${className}::${this.next().value}`;
+        }
+        if (this.cur().kind === 'PUNC' && this.cur().value === '<') {
+          this.skipAngleTemplate();
+        }
+        if (this.matchPunc('[')) {
+          const arraySize =
+            !(this.cur().kind === 'PUNC' && this.cur().value === ']') ? this.parseExpr() : null;
+          this.expectPunc(']');
+          return { kind: 'NewExpr', className, args: [], isArray: true, arraySize, line: c.line };
+        }
+        const args: ASTNode[] = [];
+        if (this.matchPunc('(')) {
+          while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ')')) {
+            args.push(this.parseExpr());
+            if (!this.matchPunc(',')) break;
+          }
+          this.expectPunc(')');
+        }
+        return { kind: 'NewExpr', className, args, line: c.line };
+      }
       return { kind: 'Identifier', name: c.value, line: c.line };
     }
     if (this.matchPunc('(')) {
@@ -1583,6 +2310,37 @@ class CppParser {
       }
       this.expectPunc('}');
       return { kind: 'ArrayLiteral', elements: elems, line: c.line };
+    }
+    // C++11/14/17 Lambda expression: [capture](params) mutable/noexcept -> Ret { body }
+    if (this.matchPunc('[')) {
+      let capDepth = 1;
+      while (this.cur().kind !== 'EOF' && capDepth > 0) {
+        const tk = this.next();
+        if (tk.kind === 'PUNC' && tk.value === '[') capDepth++;
+        else if (tk.kind === 'PUNC' && tk.value === ']') capDepth--;
+      }
+      let params: FuncParam[] = [];
+      if (this.cur().kind === 'PUNC' && this.cur().value === '(') {
+        params = this.parseParamList();
+      }
+      while (this.matchId('mutable') || this.matchId('constexpr') || this.matchId('noexcept')) {
+        if (this.matchPunc('(')) {
+          let pd = 1;
+          while (this.cur().kind !== 'EOF' && pd > 0) {
+            const tk = this.next();
+            if (tk.kind === 'PUNC' && tk.value === '(') pd++;
+            else if (tk.kind === 'PUNC' && tk.value === ')') pd--;
+          }
+        }
+      }
+      if (this.matchPunc('->')) {
+        this.parseTypeName();
+      }
+      const blk =
+        this.cur().kind === 'PUNC' && this.cur().value === '{'
+          ? this.parseBlock()
+          : { kind: 'Block' as const, statements: [], line: c.line };
+      return { kind: 'Lambda', params, body: blk.statements, line: c.line };
     }
     this.errors.push({
       severity: 'error',
@@ -1879,6 +2637,7 @@ function walkAst(node: ASTNode, visitor: (n: ASTNode) => void): void {
       walkAst(node.expression, visitor);
       break;
     case 'If':
+      if (node.init) walkAst(node.init, visitor);
       walkAst(node.test, visitor);
       walkAst(node.consequent, visitor);
       if (node.alternate) walkAst(node.alternate, visitor);
@@ -1896,6 +2655,9 @@ function walkAst(node: ASTNode, visitor: (n: ASTNode) => void): void {
       break;
     case 'Return':
       if (node.argument) walkAst(node.argument, visitor);
+      break;
+    case 'Lambda':
+      node.body.forEach((c) => walkAst(c, visitor));
       break;
     case 'VarDecl':
       if (node.init) walkAst(node.init, visitor);
@@ -1929,7 +2691,141 @@ function walkAst(node: ASTNode, visitor: (n: ASTNode) => void): void {
     case 'ArrayLiteral':
       node.elements.forEach((c) => walkAst(c, visitor));
       break;
+    case 'NewExpr':
+      node.args.forEach((c) => walkAst(c, visitor));
+      if (node.arraySize) walkAst(node.arraySize, visitor);
+      break;
   }
+}
+
+export function getEffectiveBluetoothSupport(board: BoardDefinition): BluetoothSupportMode {
+  if (board.bluetoothSupport) return board.bluetoothSupport;
+  if (board.family === 'esp32') {
+    if (board.id === 'esp32_s2' || board.fqbn.includes('esp32s2')) return 'NONE';
+    if (
+      board.id.includes('s3') ||
+      board.id.includes('c3') ||
+      board.id.includes('c6') ||
+      board.id.includes('h2') ||
+      board.fqbn.includes('esp32s3') ||
+      board.fqbn.includes('esp32c3') ||
+      board.fqbn.includes('esp32c6') ||
+      board.fqbn.includes('esp32h2')
+    ) {
+      return 'BLE_ONLY';
+    }
+    return 'CLASSIC_AND_BLE';
+  }
+  if (board.id === 'uno_r4_wifi' || board.id === 'giga_r1_wifi' || board.id === 'pico_w') {
+    return 'BLE_ONLY';
+  }
+  return 'NONE';
+}
+
+function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
+  const base: Record<string, string> = {
+    ARDUINO: '10819',
+    __cplusplus: '201703L',
+    LED_BUILTIN: board.ledBuiltin || '13',
+  };
+  if (board.family === 'esp32') {
+    const btMode = getEffectiveBluetoothSupport(board);
+    const espMacros: Record<string, string> = {
+      ESP32: '1',
+      ARDUINO_ARCH_ESP32: '1',
+      SDA: board.i2c.sda,
+      SCL: board.i2c.scl,
+      MOSI: board.spi.mosi,
+      MISO: board.spi.miso,
+      SCK: board.spi.sck,
+      SS: board.spi.ss,
+    };
+    if (board.id === 'esp32_s3_devkit' || board.fqbn.includes('esp32s3')) {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32S3: '1',
+        ARDUINO_ESP32S3_DEV: '1',
+        RGB_BUILTIN: board.ledBuiltin || '48',
+        SOC_BLE_SUPPORTED: '1',
+        SOC_BT_SUPPORTED: '1',
+        SOC_USB_OTG_SUPPORTED: '1',
+        ARDUINO_USB_MODE: '1',
+        ARDUINO_USB_CDC_ON_BOOT: '1',
+      });
+    } else if (board.id === 'esp32_s2' || board.fqbn.includes('esp32s2')) {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32S2: '1',
+        ARDUINO_ESP32S2_DEV: '1',
+        RGB_BUILTIN: '18',
+        SOC_USB_OTG_SUPPORTED: '1',
+      });
+    } else if (board.id === 'esp32_c3_supermini' || board.fqbn.includes('esp32c3')) {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32C3: '1',
+        ARDUINO_ESP32C3_DEV: '1',
+        RGB_BUILTIN: board.ledBuiltin || '8',
+        SOC_BLE_SUPPORTED: '1',
+        SOC_BT_SUPPORTED: '1',
+      });
+    } else if (board.id === 'esp32_c6' || board.fqbn.includes('esp32c6')) {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32C6: '1',
+        ARDUINO_ESP32C6_DEV: '1',
+        RGB_BUILTIN: board.ledBuiltin || '8',
+        SOC_BLE_SUPPORTED: '1',
+        SOC_BT_SUPPORTED: '1',
+      });
+    } else if (board.id === 'esp32_h2' || board.fqbn.includes('esp32h2')) {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32H2: '1',
+        RGB_BUILTIN: board.ledBuiltin || '8',
+        SOC_BLE_SUPPORTED: '1',
+        SOC_BT_SUPPORTED: '1',
+      });
+    } else {
+      Object.assign(espMacros, {
+        CONFIG_IDF_TARGET_ESP32: '1',
+        ARDUINO_ESP32_DEV: '1',
+        SOC_BLE_SUPPORTED: btMode !== 'NONE' ? '1' : '0',
+        SOC_BT_SUPPORTED: btMode !== 'NONE' ? '1' : '0',
+        SOC_BT_CLASSIC_SUPPORTED: btMode === 'CLASSIC_AND_BLE' ? '1' : '0',
+        CONFIG_BT_BLUEDROID_ENABLED: '1',
+      });
+    }
+    return { ...base, ...espMacros };
+  }
+  if (board.id === 'esp8266' || board.family === 'esp8266') {
+    return { ...base, ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' };
+  }
+  if (board.id.startsWith('pico') || board.family === 'rp2040') {
+    return { ...base, ARDUINO_ARCH_RP2040: '1', ARDUINO_RASPBERRY_PI_PICO: '1' };
+  }
+  if (board.id === 'bluepill') {
+    return { ...base, ARDUINO_ARCH_STM32: '1', STM32F1: '1' };
+  }
+  if (board.id.startsWith('teensy')) {
+    return { ...base, ARDUINO_ARCH_TEENSY: '1' };
+  }
+  if (board.id === 'due') {
+    return { ...base, ARDUINO_ARCH_SAM: '1', ARDUINO_SAM_DUE: '1' };
+  }
+  if (board.id.startsWith('uno_r4')) {
+    return {
+      ...base,
+      ARDUINO_ARCH_RENESAS: '1',
+      ARDUINO_UNOR4_MINIMA: board.id === 'uno_r4_minima' ? '1' : '0',
+      ARDUINO_UNOR4_WIFI: board.id === 'uno_r4_wifi' ? '1' : '0',
+    };
+  }
+  if (board.id === 'giga_r1_wifi') {
+    return { ...base, ARDUINO_ARCH_MBED: '1', ARDUINO_GIGA: '1' };
+  }
+  return {
+    ...base,
+    ARDUINO_ARCH_AVR: '1',
+    ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}),
+    ...(board.id === 'mega2560' ? { ARDUINO_AVR_MEGA2560: '1' } : {}),
+    ...(board.id === 'nano' ? { ARDUINO_AVR_NANO: '1' } : {}),
+  };
 }
 
 export function compileArduinoSketch(
@@ -1978,33 +2874,8 @@ export function compileArduinoSketch(
     const includedCustomLibs: ArduinoLibrary[] = [];
     const seenLibIds = new Set<string>();
 
-    // Seed board macros for #ifdef / #if preprocessor blocks
-    const boardMacros: Record<string, string> = {
-      ARDUINO: '10819',
-      ...(board.family === 'esp32'
-        ? { ESP32: '1', ARDUINO_ARCH_ESP32: '1' }
-        : board.id === 'esp8266' || board.family === 'esp8266'
-        ? { ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' }
-        : board.id.startsWith('pico') || board.family === 'rp2040'
-        ? { ARDUINO_ARCH_RP2040: '1', ARDUINO_RASPBERRY_PI_PICO: '1' }
-        : board.id === 'bluepill'
-        ? { ARDUINO_ARCH_STM32: '1', STM32F1: '1' }
-        : board.id.startsWith('teensy')
-        ? { ARDUINO_ARCH_TEENSY: '1' }
-        : board.id === 'due'
-        ? { ARDUINO_ARCH_SAM: '1', ARDUINO_SAM_DUE: '1' }
-        : board.id.startsWith('uno_r4')
-        ? { ARDUINO_ARCH_RENESAS: '1', ARDUINO_UNOR4_MINIMA: board.id === 'uno_r4_minima' ? '1' : '0' }
-        : board.id === 'giga_r1_wifi'
-        ? { ARDUINO_ARCH_MBED: '1' }
-        : {
-            ARDUINO_ARCH_AVR: '1',
-            ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}),
-            ...(board.id === 'mega2560' ? { ARDUINO_AVR_MEGA2560: '1' } : {}),
-            ...(board.id === 'nano' ? { ARDUINO_AVR_NANO: '1' } : {}),
-          }),
-    };
-    Object.assign(defines, boardMacros);
+    // Seed board macros for #ifdef / #if preprocessor blocks (ESP32, ESP32-S3, C3, C6, R4, AVR, RP2040)
+    Object.assign(defines, getBoardMacroDefines(board));
 
     // First pass: tokenize sketch files, gather includes, and collect library files from shared folder
     const sketchTokens: Array<{ file: SketchFileTab; tokens: Token[] }> = [];
@@ -2195,8 +3066,59 @@ export function compileArduinoSketch(
         }
       }
     });
-    // Check ESP32 flash-SPI / strapping pins & AVR out-of-range pins
+    // Check Bluetooth Classic vs BLE capabilities per board
+    const btSupport = getEffectiveBluetoothSupport(board);
+    for (const file of files) {
+      const fSegments = splitConcatenatedPreprocessorLines(file.content);
+      fSegments.forEach(({ text: rawLine, lineNum }) => {
+        const incM = rawLine.match(/^\s*#\s*include\s*[<"]([^>"]+)[>"]/);
+        if (!incM) return;
+        const hdr = incM[1].trim().toLowerCase();
+        if (hdr === 'bluetoothserial.h') {
+          if (btSupport === 'BLE_ONLY') {
+            errors.push({
+              severity: 'error',
+              file: file.name,
+              line: lineNum,
+              column: 1,
+              message: `Bluetooth Classic (<BluetoothSerial.h>) tidak disokong oleh ${board.name} (cip ini hanya menyokong BLE). Gunakan <BLEDevice.h> atau <NimBLEDevice.h>.`,
+            });
+          } else if (btSupport === 'NONE') {
+            errors.push({
+              severity: 'error',
+              file: file.name,
+              line: lineNum,
+              column: 1,
+              message: `Papan ${board.name} tiada perkakasan Bluetooth terbina untuk <BluetoothSerial.h>. Gunakan modul HC-05/HC-06 pada UART atau tukar ke ESP32 DevKit.`,
+            });
+          }
+        } else if (
+          hdr === 'bledevice.h' ||
+          hdr === 'bleserver.h' ||
+          hdr === 'bleutils.h' ||
+          hdr === 'ble2902.h' ||
+          hdr === 'nimbledevice.h' ||
+          hdr === 'arduinoble.h'
+        ) {
+          if (btSupport === 'NONE') {
+            errors.push({
+              severity: 'error',
+              file: file.name,
+              line: lineNum,
+              column: 1,
+              message: `Papan ${board.name} tidak menyokong BLE terbina dalam (<${incM[1].trim()}>). Tukar ke ESP32, ESP32-S3, ESP32-C3, Uno R4 WiFi, atau Pico W.`,
+            });
+          }
+        }
+      });
+    }
+
+    // Check ESP32 flash-SPI / strapping pins, DAC capability & AVR out-of-range pins
     const esp32ClassicFlashPins = new Set(['6', '7', '8', '9', '10', '11']);
+    const esp32S3FlashPins = new Set(['26', '27', '28', '29', '30', '31', '32']);
+    const isClassicEsp32 =
+      board.id === 'esp32' || board.id === 'esp32_wroom_32' || board.id === 'esp32_wrover' || board.id === 'esp32_cam';
+    const isEsp32S3 = board.id === 'esp32_s3_devkit' || board.fqbn.includes('esp32s3');
     const validBoardPinSet = new Set([
       ...board.digitalPins,
       ...board.analogPins,
@@ -2205,16 +3127,44 @@ export function compileArduinoSketch(
       board.ledBuiltin,
     ]);
     walkAst(combinedProgram, (node) => {
+      if (node.kind === 'VarDecl' && /\bBluetoothSerial\b/.test(node.dataType)) {
+        if (btSupport === 'BLE_ONLY') {
+          errors.push({
+            severity: 'error',
+            file: mainFile,
+            line: node.line,
+            column: 1,
+            message: `Objek 'BluetoothSerial' (Bluetooth Classic) tidak disokong pada ${board.name} — hanya BLE disokong.`,
+          });
+        } else if (btSupport === 'NONE') {
+          errors.push({
+            severity: 'error',
+            file: mainFile,
+            line: node.line,
+            column: 1,
+            message: `Objek 'BluetoothSerial' tidak disokong pada ${board.name}.`,
+          });
+        }
+      }
       if (node.kind === 'Call' && node.callee.kind === 'Identifier') {
         const fn = node.callee.name;
+        if (fn === 'dacWrite' && board.dacPins.length === 0) {
+          errors.push({
+            severity: 'error',
+            file: mainFile,
+            line: node.line,
+            column: 1,
+            message: `Fungsi dacWrite() tiada pada ${board.name} (tiada perkakasan DAC dalaman). Gunakan analogWrite() atau ledcWrite().`,
+          });
+        }
         const arg0 = node.args[0];
         if (
-          (fn === 'pinMode' || fn === 'digitalWrite' || fn === 'digitalRead' || fn === 'analogWrite' || fn === 'tone') &&
+          (fn === 'pinMode' || fn === 'digitalWrite' || fn === 'digitalRead' || fn === 'analogWrite' || fn === 'tone' || fn === 'rgbLedWrite' || fn === 'neopixelWrite') &&
           arg0?.kind === 'Literal'
         ) {
           const pinTok = String(arg0.value).trim();
           if (/^\d+$/.test(pinTok) || /^A\d+$/.test(pinTok)) {
-            if (!validBoardPinSet.has(pinTok) && board.family !== 'other') {
+            if (!validBoardPinSet.has(pinTok) && board.family !== 'other' && board.family !== 'esp32') {
               warnings.push({
                 severity: 'warning',
                 file: mainFile,
@@ -2223,16 +3173,23 @@ export function compileArduinoSketch(
                 message: `Pin '${pinTok}' mungkin tiada pada ${board.name} (julat digital: ${board.digitalPins[0]}..${board.digitalPins[board.digitalPins.length - 1]}).`,
               });
             }
-            if (board.id === 'esp32' || board.id === 'esp32_wroom_32' || board.id === 'esp32_wrover') {
-              if (esp32ClassicFlashPins.has(pinTok)) {
-                errors.push({
-                  severity: 'error',
-                  file: mainFile,
-                  line: node.line,
-                  column: 1,
-                  message: `ESP32 GPIO${pinTok} disambungkan ke memori SPI Flash dalaman — dilarang digunakan sebagai I/O (${fn}).`,
-                });
-              }
+            if (isClassicEsp32 && esp32ClassicFlashPins.has(pinTok)) {
+              errors.push({
+                severity: 'error',
+                file: mainFile,
+                line: node.line,
+                column: 1,
+                message: `ESP32 GPIO${pinTok} disambungkan ke memori SPI Flash dalaman — dilarang digunakan sebagai I/O (${fn}).`,
+              });
+            }
+            if (isEsp32S3 && esp32S3FlashPins.has(pinTok)) {
+              warnings.push({
+                severity: 'warning',
+                file: mainFile,
+                line: node.line,
+                column: 1,
+                message: `ESP32-S3 GPIO${pinTok} dikhaskan untuk SPI Flash/PSRAM Octal pada kebanyakan modul DevKit.`,
+              });
             }
             if (fn === 'analogWrite' && board.family === 'avr' && board.pwmPins.length > 0 && !board.pwmPins.includes(pinTok)) {
               warnings.push({
@@ -2762,26 +3719,19 @@ export function analyzeSymbolAndSyntaxDiagnostics(
     items.push(item);
   };
 
-  const diagDefines: Record<string, string> = {
-    ARDUINO: '10819',
-    ...(board.family === 'esp32'
-      ? { ESP32: '1', ARDUINO_ARCH_ESP32: '1' }
-      : board.family === 'esp8266'
-      ? { ESP8266: '1', ARDUINO_ARCH_ESP8266: '1' }
-      : board.family === 'avr'
-      ? { ARDUINO_ARCH_AVR: '1', ...(board.id === 'uno' ? { ARDUINO_AVR_UNO: '1' } : {}) }
-      : board.family === 'rp2040'
-      ? { ARDUINO_ARCH_RP2040: '1' }
-      : {}),
-  };
+  const diagDefines: Record<string, string> = getBoardMacroDefines(board);
 
   for (const file of files) {
     const isPy = file.name.toLowerCase().endsWith('.py');
     const lines = file.content.split(/\r?\n/);
     fileLinesByName.set(file.name, lines);
+    const diagLineEntries = isPy
+      ? lines.map((text, idx) => ({ text, lineNum: idx + 1 }))
+      : splitConcatenatedPreprocessorLines(file.content);
 
-    // Strip strings/comments per line cleanly for accurate symbol checks
+    // Strip strings/comments/C++11 raw-strings/C++14 digit-separators cleanly per line
     let inBlockComment = false;
+    let inRawStrDelim: string | null = null;
     const ppStack: Array<{ parentActive: boolean; branchTaken: boolean; curActive: boolean }> = [];
     const isBranchActive = () => (ppStack.length === 0 ? true : ppStack[ppStack.length - 1].curActive);
     const bracketStack: Array<{ ch: '{' | '(' | '['; line: number; col: number }> = [];
@@ -2796,13 +3746,26 @@ export function analyzeSymbolAndSyntaxDiagnostics(
       ']': '[',
     };
 
-    for (let li = 0; li < lines.length; li++) {
-      const raw = lines[li];
-      const lineNum = li + 1;
+    for (let li = 0; li < diagLineEntries.length; li++) {
+      const raw = diagLineEntries[li].text;
+      const lineNum = diagLineEntries[li].lineNum;
       let codeOnly = '';
       let i = 0;
 
       while (i < raw.length) {
+        if (!isPy && inRawStrDelim !== null) {
+          const closeSeq = `)${inRawStrDelim}"`;
+          const closeIdx = raw.indexOf(closeSeq, i);
+          if (closeIdx !== -1) {
+            codeOnly += ' '.repeat(closeIdx + closeSeq.length - i);
+            i = closeIdx + closeSeq.length;
+            inRawStrDelim = null;
+          } else {
+            codeOnly += ' '.repeat(raw.length - i);
+            i = raw.length;
+          }
+          continue;
+        }
         if (inBlockComment) {
           if (raw[i] === '*' && raw[i + 1] === '/') {
             inBlockComment = false;
@@ -2822,6 +3785,39 @@ export function analyzeSymbolAndSyntaxDiagnostics(
         }
         if ((!isPy && raw[i] === '/' && raw[i + 1] === '/') || (isPy && raw[i] === '#')) {
           break;
+        }
+        // C++11 raw string literal R"delim(...)delim"
+        if (!isPy && raw[i] === 'R' && raw[i + 1] === '"') {
+          const delimMatch = raw.slice(i + 2).match(/^([^\s()\\]{0,16})\(/);
+          if (delimMatch) {
+            const delim = delimMatch[1];
+            const closeSeq = `)${delim}"`;
+            const contentStart = i + 2 + delim.length + 1;
+            const endIdx = raw.indexOf(closeSeq, contentStart);
+            if (endIdx !== -1) {
+              const spanLen = endIdx + closeSeq.length - i;
+              codeOnly += ' '.repeat(spanLen);
+              i = endIdx + closeSeq.length;
+              continue;
+            } else {
+              codeOnly += ' '.repeat(raw.length - i);
+              inRawStrDelim = delim;
+              i = raw.length;
+              continue;
+            }
+          }
+        }
+        // C++14/17 digit separator inside numeric literal (e.g. 1'000'000, 0xFF'AA)
+        if (
+          !isPy &&
+          raw[i] === "'" &&
+          i > 0 &&
+          /[0-9a-fA-F]/.test(raw[i - 1]) &&
+          /[0-9a-fA-F]/.test(raw[i + 1] ?? '')
+        ) {
+          codeOnly += ' ';
+          i++;
+          continue;
         }
         if (raw[i] === '"' || raw[i] === "'") {
           const q = raw[i];
@@ -3062,13 +4058,21 @@ export function analyzeSymbolAndSyntaxDiagnostics(
           });
         }
 
-        // Check assignment '=' inside if(...) or while(...) condition
-        const assignCond = codeOnly.match(/\b(if|while)\s*\(([^()]+)\)/);
+        // Check assignment '=' inside if(...) or while(...) condition (C++17 `if (init; cond)` aware!)
+        const assignCond = codeOnly.match(/\b(if(?:\s+constexpr)?|while)\s*\(([^()]+)\)/);
         if (assignCond) {
-          const condBody = assignCond[2];
-          if (/(^|[^=!<>])=([^=]|$)/.test(condBody)) {
+          const rawInner = assignCond[2];
+          const condBody = rawInner.includes(';') ? rawInner.split(';').pop() ?? '' : rawInner;
+          const looksLikeTypedDecl = /^\s*(?:const\s+)?(?:auto|int|long|uint\d+_t|bool|float|double|char|String)\b/.test(condBody);
+          if (!looksLikeTypedDecl && /(^|[^=!<>])=([^=]|$)/.test(condBody)) {
             const fixedCondLine = replaceOutsideStringsAndComments(raw, (seg) =>
-              seg.replace(/\b(if|while)\s*\(([^()]+)\)/g, (_, kw, inner) => {
+              seg.replace(/\b(if(?:\s+constexpr)?|while)\s*\(([^()]+)\)/g, (_, kw, inner) => {
+                if (inner.includes(';')) {
+                  const parts = inner.split(';');
+                  const lastIdx = parts.length - 1;
+                  parts[lastIdx] = parts[lastIdx].replace(/(^|[^=!<>])=([^=]|$)/g, '$1==$2');
+                  return `${kw} (${parts.join(';')})`;
+                }
                 const fixedInner = inner.replace(/(^|[^=!<>])=([^=]|$)/g, '$1==$2');
                 return `${kw} (${fixedInner})`;
               })
@@ -3103,12 +4107,12 @@ export function analyzeSymbolAndSyntaxDiagnostics(
           }
         }
 
-        // Check wrong member arrow '->' on standard value objects (Serial->, WiFi->, Wire->, etc.)
-        const arrowObj = codeOnly.match(/\b(Serial|Serial1|Serial2|WiFi|Wire|SPI|EEPROM|ESP|lcd|tft|display|oled|servo)\s*->\s*([A-Za-z_]*)/);
+        // Check wrong member arrow '->' on standard value objects (Serial->, WiFi->, Wire->, USBSerial->, etc.)
+        const arrowObj = codeOnly.match(/\b(Serial|Serial1|Serial2|USBSerial|USB|WiFi|Wire|SPI|EEPROM|ESP|NimBLEDevice|BLEDevice|lcd|tft|display|oled|servo)\s*->\s*([A-Za-z_]*)/);
         if (arrowObj) {
           const fixedArrowLine = replaceOutsideStringsAndComments(raw, (seg) =>
             seg.replace(
-              /\b(Serial|Serial1|Serial2|WiFi|Wire|SPI|EEPROM|ESP|lcd|tft|display|oled|servo)\s*->\s*/g,
+              /\b(Serial|Serial1|Serial2|USBSerial|USB|WiFi|Wire|SPI|EEPROM|ESP|NimBLEDevice|BLEDevice|lcd|tft|display|oled|servo)\s*->\s*/g,
               '$1.'
             )
           );

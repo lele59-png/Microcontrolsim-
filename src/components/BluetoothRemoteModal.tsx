@@ -680,7 +680,7 @@ export const BluetoothRemoteModal: React.FC = () => {
     return () => window.clearInterval(id);
   }, [open, hostRunning, wifiWsRunning, hostClients.length, getBtRemoteTelemetrySnapshot]);
 
-  // Browser DeviceMotion fallback when sensors active outside native Capacitor
+  // Browser / Electron DeviceMotion + Microphone fallback when sensors active outside native Capacitor
   useEffect(() => {
     if (!sensorsStreaming || platform === 'ANDROID_CAPACITOR') return;
     const onMotion = (e: DeviceMotionEvent) => {
@@ -699,8 +699,85 @@ export const BluetoothRemoteModal: React.FC = () => {
       transmitInputNow(next);
     };
     window.addEventListener('devicemotion', onMotion);
-    return () => window.removeEventListener('devicemotion', onMotion);
-  }, [sensorsStreaming, platform, transmitInputNow]);
+
+    let cancelled = false;
+    let stream: MediaStream | null = null;
+    let audioCtx: AudioContext | null = null;
+    let micTimer: number | null = null;
+
+    if (enableMic && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      const startDesktopMic = async () => {
+        try {
+          const elecMedia = (window as unknown as {
+            electronMedia?: { requestMicAccess?: () => Promise<{ granted: boolean }> };
+          }).electronMedia;
+          if (elecMedia?.requestMicAccess) {
+            await elecMedia.requestMicAccess().catch(() => undefined);
+          }
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({
+              audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true },
+            });
+          } catch {
+            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+          }
+          if (cancelled) {
+            stream.getTracks().forEach((tr) => tr.stop());
+            return;
+          }
+          const Ctx =
+            window.AudioContext ||
+            (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!Ctx) return;
+          audioCtx = new Ctx();
+          if (audioCtx.state === 'suspended') {
+            await audioCtx.resume().catch(() => undefined);
+          }
+          const src = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 512;
+          src.connect(analyser);
+          const buf = new Uint8Array(analyser.fftSize);
+          micTimer = window.setInterval(() => {
+            if (audioCtx && audioCtx.state === 'suspended') {
+              void audioCtx.resume().catch(() => undefined);
+            }
+            analyser.getByteTimeDomainData(buf);
+            let sumSq = 0;
+            for (let i = 0; i < buf.length; i++) {
+              const norm = (buf[i] - 128) / 128;
+              sumSq += norm * norm;
+            }
+            const rms = Math.sqrt(sumSq / buf.length);
+            const pct = Math.max(0, Math.min(100, Math.round(rms * 320)));
+            const next: BtRemoteSensorPayload = {
+              ...latestStateRef.current.sensorData,
+              micRmsPct: pct,
+            };
+            setSensorData(next);
+            transmitInputNow(next);
+          }, 90);
+        } catch (err) {
+          if (!cancelled) {
+            setBtError(
+              isMs
+                ? `Mikrofon tidak dapat dibuka: ${err instanceof Error ? err.message : String(err)}`
+                : `Could not open microphone: ${err instanceof Error ? err.message : String(err)}`
+            );
+          }
+        }
+      };
+      void startDesktopMic();
+    }
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('devicemotion', onMotion);
+      if (micTimer !== null) window.clearInterval(micTimer);
+      if (stream) stream.getTracks().forEach((tr) => tr.stop());
+      if (audioCtx) void audioCtx.close().catch(() => undefined);
+    };
+  }, [sensorsStreaming, enableMic, platform, transmitInputNow, isMs]);
 
   if (!open) return null;
 

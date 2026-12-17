@@ -177,6 +177,8 @@ export interface BoardDimensionsMm {
   pcbThickness?: number;
 }
 
+export type BluetoothSupportMode = 'CLASSIC_AND_BLE' | 'BLE_ONLY' | 'NONE';
+
 export interface BoardDefinition {
   id: string;
   name: string;
@@ -199,6 +201,7 @@ export interface BoardDefinition {
   clockHz: number;
   flashKB: number;
   sramKB: number;
+  psramKB?: number;
   voltage: number;
   adcBits: number;
   ledBuiltin: string;
@@ -210,6 +213,8 @@ export interface BoardDefinition {
   spi: BoardSpi;
   uart: BoardUart[];
   connectivity?: string[];
+  bluetoothSupport?: BluetoothSupportMode;
+  usbCdcSupport?: boolean;
 }
 
 export type PinFunctionType =

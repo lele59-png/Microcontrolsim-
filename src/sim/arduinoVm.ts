@@ -1,4 +1,9 @@
-import type { ASTNode, ClassDefPayload, CompiledProgramPayload } from '../compiler/arduinoCompiler';
+import {
+  getEffectiveBluetoothSupport,
+  type ASTNode,
+  type ClassDefPayload,
+  type CompiledProgramPayload,
+} from '../compiler/arduinoCompiler';
 import type {
   BoardDefinition,
   BusTrafficFrame,
@@ -49,8 +54,19 @@ interface FunctionRefValue {
   name: string;
 }
 
+interface LambdaClosureValue {
+  __isLambda: true;
+  params: Array<{ name: string; dataType: string }>;
+  body: ASTNode[];
+  closureScopes: Map<string, unknown>[];
+}
+
 function isFnRef(v: unknown): v is FunctionRefValue {
   return Boolean(v && typeof v === 'object' && (v as FunctionRefValue).__isFnRef);
+}
+
+function isLambdaClosure(v: unknown): v is LambdaClosureValue {
+  return Boolean(v && typeof v === 'object' && (v as LambdaClosureValue).__isLambda);
 }
 
 interface ArduinoObjectInstance {
@@ -307,6 +323,11 @@ export class ArduinoVM {
   private bitBangExpireMsByPin: Record<string, number> = {};
   private rfidConsumeLatch = false;
   private btRxQueue: number[] = [];
+  private bleCharacteristics: ArduinoObjectInstance[] = [];
+  private bleWriteQueue: Array<{ ch: ArduinoObjectInstance; cbObj: ArduinoObjectInstance }> = [];
+  private drainingBleQueue = false;
+  private analogReadBits = 10;
+  private sleepWakeupCause = 0;
   private ledcChannelPins: Record<number, { pin: string; maxDuty: number; freqHz: number }> = {};
   private pendingLogicTransitions: LogicTransitionEvent[] = [];
   private pendingBusFrames: Array<Omit<BusTrafficFrame, 'id'>> = [];
@@ -350,6 +371,12 @@ export class ArduinoVM {
     this.bitBangExpireMsByPin = {};
     this.rfidConsumeLatch = false;
     this.btRxQueue = [];
+    this.bleCharacteristics = [];
+    this.bleWriteQueue = [];
+    this.drainingBleQueue = false;
+    this.analogReadBits =
+      this.bridge.board.family === 'esp32' ? this.bridge.board.adcBits || 12 : 10;
+    this.sleepWakeupCause = 0;
     this.ledcChannelPins = {};
     this.pendingLogicTransitions = [];
     this.pendingBusFrames = [];
@@ -437,10 +464,9 @@ export class ArduinoVM {
     this.globalEnv.set('OCT', 8);
     this.globalEnv.set('BIN', 2);
     const lbNum = Number(this.bridge.board.ledBuiltin);
-    this.globalEnv.set(
-      'LED_BUILTIN',
-      Number.isNaN(lbNum) ? this.bridge.board.ledBuiltin : lbNum
-    );
+    const lbVal = Number.isNaN(lbNum) ? this.bridge.board.ledBuiltin : lbNum;
+    this.globalEnv.set('LED_BUILTIN', lbVal);
+    this.globalEnv.set('RGB_BUILTIN', lbVal);
     this.globalEnv.set('DHT11', 11);
     this.globalEnv.set('DHT22', 22);
     this.globalEnv.set('SSD1306_SWITCHCAPVCC', 2);
@@ -456,6 +482,20 @@ export class ArduinoVM {
     this.globalEnv.set('ESP_NOW_SEND_SUCCESS', 0);
     this.globalEnv.set('HTTP_GET', 1);
     this.globalEnv.set('HTTP_POST', 2);
+    this.globalEnv.set('ADC_0db', 0);
+    this.globalEnv.set('ADC_2_5db', 1);
+    this.globalEnv.set('ADC_6db', 2);
+    this.globalEnv.set('ADC_11db', 3);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_UNDEFINED', 0);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_EXT0', 2);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_EXT1', 3);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_TIMER', 4);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_TOUCHPAD', 5);
+    this.globalEnv.set('ESP_SLEEP_WAKEUP_ULP', 6);
+    this.globalEnv.set('portMAX_DELAY', 0xffffffff);
+    this.globalEnv.set('pdTRUE', 1);
+    this.globalEnv.set('pdFALSE', 0);
+    this.globalEnv.set('tskIDLE_PRIORITY', 0);
 
     for (const [k, v] of Object.entries(ARDUINO_COLOR_CONSTANTS)) {
       this.globalEnv.set(k, v);
@@ -465,8 +505,23 @@ export class ArduinoVM {
     }
 
     // Built-in virtual library objects usable without explicit var decls
+    this.globalEnv.set('ESP', this.makeObj('ESPClass', []));
+    this.globalEnv.set('USB', this.makeObj('ESPUSB', []));
+    this.globalEnv.set('USBSerial', this.makeObj('USBCDC', ['0']));
     this.globalEnv.set('WiFi', this.makeObj('WiFiClass', []));
     this.globalEnv.set('BLEDevice', this.makeObj('BLEDeviceClass', []));
+    this.globalEnv.set('NimBLEDevice', this.makeObj('BLEDeviceClass', []));
+    this.globalEnv.set('ArduinoBLE', this.makeObj('BLEDeviceClass', []));
+    const bleCharConst = {
+      PROPERTY_READ: 1,
+      PROPERTY_WRITE_NR: 2,
+      PROPERTY_WRITE: 4,
+      PROPERTY_NOTIFY: 8,
+      PROPERTY_INDICATE: 16,
+      PROPERTY_BROADCAST: 32,
+    };
+    this.globalEnv.set('BLECharacteristic', bleCharConst);
+    this.globalEnv.set('NimBLECharacteristic', bleCharConst);
     this.globalEnv.set('LoRa', this.makeObj('LoRaClass', []));
     this.globalEnv.set('Wire', this.makeObj('TwoWire', []));
     this.globalEnv.set('Wire1', this.makeObj('TwoWire', []));
@@ -696,6 +751,49 @@ export class ArduinoVM {
         direction: 'RX',
         topicOrPeer: mac,
         payload,
+      },
+    });
+  }
+
+  injectBleWrite(payload: string, charUuidOrTopic?: string): void {
+    const cleanTarget = (charUuidOrTopic ?? '').trim().toLowerCase();
+    const withCb = this.bleCharacteristics.filter((ch) => isArduinoObject(ch.meta.callbacks));
+    const target =
+      withCb.find((ch) => cleanTarget && String(ch.meta.uuid ?? '').toLowerCase() === cleanTarget) ??
+      withCb[0] ??
+      this.bleCharacteristics.find((ch) => cleanTarget && String(ch.meta.uuid ?? '').toLowerCase() === cleanTarget) ??
+      this.bleCharacteristics[this.bleCharacteristics.length - 1];
+
+    if (target) {
+      target.meta.val = payload;
+      const cbObj = target.meta.callbacks;
+      if (isArduinoObject(cbObj)) {
+        this.bleWriteQueue.push({ ch: target, cbObj });
+      }
+    }
+
+    this.bridge.onWirelessEvent?.({
+      bleEnabled: true,
+      packet: {
+        protocol: 'BLE',
+        direction: 'RX',
+        topicOrPeer: cleanTarget ? charUuidOrTopic! : String(target?.meta.uuid ?? 'GATT_RX'),
+        payload: payload.replace(/\r?\n$/, ''),
+      },
+    });
+  }
+
+  injectBtClassicData(payload: string): void {
+    for (let i = 0; i < payload.length; i++) {
+      this.btRxQueue.push(payload.charCodeAt(i) & 0xff);
+    }
+    this.bridge.onWirelessEvent?.({
+      btClassicConnected: true,
+      packet: {
+        protocol: 'BT_CLASSIC',
+        direction: 'RX',
+        topicOrPeer: 'SPP',
+        payload: payload.replace(/\r?\n$/, ''),
       },
     });
   }
@@ -1084,11 +1182,12 @@ export class ArduinoVM {
       }
     }
 
-    if (this.simTimeMs < this.waitUntilMs) return;
+    const hasPendingBleWake = () => this.bleWriteQueue.length > 0 && !this.drainingBleQueue;
+    if (this.simTimeMs < this.waitUntilMs && !hasPendingBleWake()) return;
 
     let budget = 2500;
     while (budget-- > 0) {
-      if (this.simTimeMs < this.waitUntilMs) break;
+      if (this.simTimeMs < this.waitUntilMs && !hasPendingBleWake()) break;
       const res = this.activeIter.next();
       if (res.done) {
         this.running = false;
@@ -1105,6 +1204,32 @@ export class ArduinoVM {
     for (let i = 0; i < 40; i++) {
       const res = this.activeIter.next();
       if (res.done || this.waitUntilMs > this.simTimeMs) break;
+    }
+  }
+
+  private *flushBleWriteQueue(): Generator<void, void, unknown> {
+    if (this.drainingBleQueue || this.bleWriteQueue.length === 0) return;
+    this.drainingBleQueue = true;
+    try {
+      let guard = 0;
+      while (this.bleWriteQueue.length > 0 && guard++ < 32) {
+        const job = this.bleWriteQueue.shift()!;
+        const cls = this.classDefs[job.cbObj.className];
+        const onWriteDecl = cls?.methods['onWrite'];
+        if (cls && onWriteDecl) {
+          const fnScope = new Map<string, unknown>();
+          onWriteDecl.params.forEach((p, idx) => {
+            fnScope.set(p.name, idx === 0 ? job.ch : 0);
+          });
+          try {
+            yield* this.execInstanceBlock(onWriteDecl.body, job.cbObj, cls, [this.globalEnv, fnScope]);
+          } catch (sig) {
+            if (!(sig instanceof ReturnSignal)) throw sig;
+          }
+        }
+      }
+    } finally {
+      this.drainingBleQueue = false;
     }
   }
 
@@ -1131,14 +1256,22 @@ export class ArduinoVM {
       yield* this.execBlock(setupFn.body, baseScopes);
     }
     this.setupDone = true;
+    yield* this.flushBleWriteQueue();
 
     const loopFn = this.functions.get('loop');
     while (loopFn) {
+      yield* this.flushBleWriteQueue();
       yield* this.execBlock(loopFn.body, baseScopes);
-      if (this.waitUntilMs <= this.simTimeMs) {
-        this.waitUntilMs = this.simTimeMs + 16;
+      yield* this.flushBleWriteQueue();
+      const targetEnd = Math.max(this.waitUntilMs, this.simTimeMs + 16);
+      this.waitUntilMs = targetEnd;
+      while (this.simTimeMs < targetEnd) {
+        yield;
+        if (this.bleWriteQueue.length > 0 && !this.drainingBleQueue) {
+          yield* this.flushBleWriteQueue();
+          this.waitUntilMs = targetEnd;
+        }
       }
-      yield;
     }
   }
 
@@ -1159,6 +1292,36 @@ export class ArduinoVM {
     scopes[scopes.length - 1].set(name, value);
   }
 
+  private *assignLvalue(
+    targetNode: ASTNode,
+    nextVal: unknown,
+    scopes: Map<string, unknown>[]
+  ): Generator<void, void, unknown> {
+    if (targetNode.kind === 'Identifier') {
+      this.assignVar(targetNode.name, nextVal, scopes);
+      return;
+    }
+    if (targetNode.kind === 'Index') {
+      const arr = yield* this.evalExpr(targetNode.obj, scopes);
+      const idx = Math.trunc(this.asNumber(yield* this.evalExpr(targetNode.index, scopes)));
+      if (Array.isArray(arr) && idx >= 0 && idx < arr.length) {
+        arr[idx] = nextVal;
+      }
+      return;
+    }
+    if (targetNode.kind === 'Member') {
+      const base = yield* this.evalExpr(targetNode.obj, scopes);
+      const prop = targetNode.property;
+      if (isArduinoObject(base)) {
+        const active = this.activeInstanceStack.find((e) => e.inst === base);
+        base.meta[prop] = nextVal;
+        if (active) active.fieldScope.set(prop, nextVal);
+      } else if (base && typeof base === 'object') {
+        (base as Record<string, unknown>)[prop] = nextVal;
+      }
+    }
+  }
+
   private *execBlock(
     statements: ASTNode[],
     scopes: Map<string, unknown>[]
@@ -1175,8 +1338,23 @@ export class ArduinoVM {
     scopes: Map<string, unknown>[]
   ): Generator<void, void, unknown> {
     const target = scopes[scopes.length - 1];
-    // Strip qualifiers like `const`, `static`, `PROGMEM` to inspect actual type token
-    const baseType = node.dataType.split(/\s+/).pop() || node.dataType;
+    // Strip qualifiers/namespaces like `const`, `static`, `PROGMEM`, `std::` to inspect actual type token
+    const rawLastToken = node.dataType.split(/\s+/).pop() || node.dataType;
+    const baseType = rawLastToken.includes('::') ? rawLastToken.split('::').pop() || rawLastToken : rawLastToken;
+
+    // C++17 structured binding: auto [a, b] = pairOrArray;
+    if (node.structuredNames && node.structuredNames.length > 0) {
+      const rhs = node.init ? yield* this.evalExpr(node.init, scopes) : [];
+      const tupleArr = Array.isArray(rhs)
+        ? rhs
+        : rhs && typeof rhs === 'object' && 'first' in (rhs as Record<string, unknown>)
+        ? [(rhs as Record<string, unknown>).first, (rhs as Record<string, unknown>).second]
+        : [rhs];
+      node.structuredNames.forEach((nm, idx) => {
+        target.set(nm, tupleArr[idx] ?? 0);
+      });
+      return;
+    }
 
     const customCls = this.classDefs[baseType] ?? this.classDefs[node.dataType];
     if (customCls) {
@@ -1217,7 +1395,7 @@ export class ArduinoVM {
     }
 
     if (node.isArray) {
-      const fillVal = baseType === 'String' ? '' : 0;
+      const fillVal = baseType === 'String' || baseType === 'string' ? '' : 0;
       const arr: unknown[] = [];
       if (node.arraySize) {
         const rawSz = yield* this.evalExpr(node.arraySize, scopes);
@@ -1237,6 +1415,8 @@ export class ArduinoVM {
 
     if (node.init) {
       target.set(node.name, yield* this.evalExpr(node.init, scopes));
+    } else if (baseType === 'vector' || baseType === 'array') {
+      target.set(node.name, []);
     } else if (
       [
         'Servo',
@@ -1261,6 +1441,9 @@ export class ArduinoVM {
         'PubSubClient',
         'HTTPClient',
         'BluetoothSerial',
+        'USBCDC',
+        'HWCDC',
+        'ESPUSB',
         'WebSocketsClient',
         'LedControl',
         'TM1637Display',
@@ -1296,6 +1479,12 @@ export class ArduinoVM {
         'Adafruit_PN532',
         'MCP_CAN',
         'Audio',
+        'ESPClass',
+        'BLEDeviceClass',
+        'BLEServer',
+        'BLEService',
+        'BLECharacteristic',
+        'BLEAdvertising',
       ].includes(baseType)
     ) {
       const obj = this.makeObj(baseType, []);
@@ -1305,19 +1494,22 @@ export class ArduinoVM {
         obj.meta.speed = this.makeObj('TinyGPSSpeed', []);
         obj.meta.time = this.makeObj('TinyGPSTime', []);
       }
-        target.set(node.name, obj);
-      } else if (baseType === 'sensors_event_t') {
-        target.set(node.name, {
-          acceleration: { x: 0, y: 0, z: 9.81 },
-          gyro: { x: 0, y: 0, z: 0 },
-          magnetic: { x: 0, y: 0, z: 0 },
-          temperature: 28.4,
-          pressure: 1013.2,
-          relative_humidity: 58,
-        });
-      } else {
-        target.set(node.name, baseType === 'String' ? '' : 0);
-      }
+      target.set(node.name, obj);
+    } else if (/^NimBLE/.test(baseType)) {
+      const mapped = baseType.replace(/^Nim/, '');
+      target.set(node.name, this.makeObj(mapped === 'BLEDevice' ? 'BLEDeviceClass' : mapped, []));
+    } else if (baseType === 'sensors_event_t') {
+      target.set(node.name, {
+        acceleration: { x: 0, y: 0, z: 9.81 },
+        gyro: { x: 0, y: 0, z: 0 },
+        magnetic: { x: 0, y: 0, z: 0 },
+        temperature: 28.4,
+        pressure: 1013.2,
+        relative_humidity: 58,
+      });
+    } else {
+      target.set(node.name, baseType === 'String' || baseType === 'string' ? '' : 0);
+    }
   }
 
   private *execStmt(node: ASTNode, scopes: Map<string, unknown>[]): Generator<void, void, unknown> {
@@ -1352,24 +1544,45 @@ export class ArduinoVM {
         yield* this.evalExpr(node, scopes);
         return;
       case 'If': {
-        const cond = yield* this.evalExpr(node.test, scopes);
+        const ifScopes = node.init ? [...scopes, new Map<string, unknown>()] : scopes;
+        if (node.init) {
+          yield* this.execStmt(node.init, ifScopes);
+        }
+        const cond = yield* this.evalExpr(node.test, ifScopes);
         if (this.isTruthy(cond)) {
-          yield* this.execStmt(node.consequent, scopes);
+          yield* this.execStmt(node.consequent, ifScopes);
         } else if (node.alternate) {
-          yield* this.execStmt(node.alternate, scopes);
+          yield* this.execStmt(node.alternate, ifScopes);
         }
         return;
       }
       case 'For': {
         const loopScope = new Map<string, unknown>();
         const loopScopes = [...scopes, loopScope];
-        if (node.rangeVar && node.rangeIter) {
+        if ((node.rangeVar || (node.rangeTupleVars && node.rangeTupleVars.length > 0)) && node.rangeIter) {
           const iterVal = yield* this.evalExpr(node.rangeIter, loopScopes);
-          const list = Array.isArray(iterVal) ? iterVal : [];
+          const list: unknown[] = Array.isArray(iterVal)
+            ? iterVal
+            : typeof iterVal === 'string'
+            ? iterVal.split('')
+            : iterVal && typeof iterVal === 'object'
+            ? Object.entries(iterVal as Record<string, unknown>)
+            : [];
           let guard = 0;
           for (const item of list) {
             if (guard++ > 50000) break;
-            loopScope.set(node.rangeVar, item);
+            if (node.rangeTupleVars && node.rangeTupleVars.length > 0) {
+              const pair = Array.isArray(item)
+                ? item
+                : item && typeof item === 'object' && 'first' in (item as Record<string, unknown>)
+                ? [(item as Record<string, unknown>).first, (item as Record<string, unknown>).second]
+                : [item];
+              node.rangeTupleVars.forEach((vn, idx) => {
+                loopScope.set(vn, pair[idx] ?? 0);
+              });
+            } else if (node.rangeVar) {
+              loopScope.set(node.rangeVar, item);
+            }
             try {
               yield* this.execStmt(node.body, loopScopes);
             } catch (sig) {
@@ -1454,6 +1667,15 @@ export class ArduinoVM {
         for (const el of node.elements) out.push(yield* this.evalExpr(el, scopes));
         return out;
       }
+      case 'Lambda': {
+        const lam: LambdaClosureValue = {
+          __isLambda: true,
+          params: node.params,
+          body: node.body,
+          closureScopes: [...scopes],
+        };
+        return lam;
+      }
       case 'Identifier': {
         const found = this.lookup(node.name, scopes);
         if (found !== undefined) return found;
@@ -1472,6 +1694,13 @@ export class ArduinoVM {
       }
       case 'Member': {
         const base = yield* this.evalExpr(node.obj, scopes);
+        if (Array.isArray(base)) {
+          if (node.property === 'first') return base[0] ?? 0;
+          if (node.property === 'second') return base[1] ?? 0;
+          const rec = base as unknown as Record<string, unknown>;
+          if (node.property in rec) return rec[node.property];
+          return 0;
+        }
         if (isArduinoObject(base)) {
           const active = this.activeInstanceStack.find((e) => e.inst === base);
           if (active && active.fieldScope.has(node.property)) {
@@ -1541,6 +1770,7 @@ export class ArduinoVM {
           }
           return yield* this.evalExpr(node.argument, scopes);
         }
+        if (node.operator === 'delete') return 0;
         const argVal = yield* this.evalExpr(node.argument, scopes);
         if (node.operator === '-') return -this.asNumber(argVal);
         if (node.operator === '+') return this.asNumber(argVal);
@@ -1685,6 +1915,43 @@ export class ArduinoVM {
         }
         return rhs;
       }
+      case 'NewExpr': {
+        const evalArgs: unknown[] = [];
+        for (const a of node.args) {
+          evalArgs.push(yield* this.evalExpr(a, scopes));
+        }
+        if (node.isArray) {
+          const sz = node.arraySize
+            ? Math.max(0, Math.min(8192, Math.trunc(this.asNumber(yield* this.evalExpr(node.arraySize, scopes)))))
+            : 0;
+          return new Array(sz).fill(0);
+        }
+        const rawLast = node.className.split(/\s+/).pop() || node.className;
+        const baseType = rawLast.includes('::') ? rawLast.split('::').pop() || rawLast : rawLast;
+        const customCls = this.classDefs[baseType] ?? this.classDefs[node.className];
+        if (customCls) {
+          const inst = this.makeObj(customCls.name, []);
+          for (const f of customCls.fields) {
+            inst.meta[f.name] = f.init ? yield* this.evalExpr(f.init, scopes) : 0;
+          }
+          inst.pins = evalArgs.map((a) => this.asPinString(a));
+          inst.pin = inst.pins[0];
+          const ctor =
+            customCls.constructors.find((c) => c.params.length === evalArgs.length) ??
+            customCls.constructors[0];
+          if (ctor) {
+            const ctorScope = new Map<string, unknown>();
+            ctor.params.forEach((p, idx) => ctorScope.set(p.name, evalArgs[idx] ?? 0));
+            yield* this.execInstanceBlock(ctor.body, inst, customCls, [this.globalEnv, ctorScope]);
+          }
+          return inst;
+        }
+        const mapped = /^NimBLE/.test(baseType) ? baseType.replace(/^Nim/, '') : baseType;
+        const pins = evalArgs.map((a) => this.asPinString(a));
+        const cols = this.asNumber(evalArgs[1]) > 0 ? Math.trunc(this.asNumber(evalArgs[1])) : 16;
+        const rows = this.asNumber(evalArgs[2]) > 0 ? Math.trunc(this.asNumber(evalArgs[2])) : 2;
+        return this.makeObj(mapped === 'BLEDevice' ? 'BLEDeviceClass' : mapped, pins, cols, rows);
+      }
       case 'Call':
         return yield* this.evalCall(node, scopes);
       default:
@@ -1705,8 +1972,27 @@ export class ArduinoVM {
       const method = node.callee.property;
       if (node.callee.obj.kind === 'Identifier') {
         const objName = node.callee.obj.name;
-        if (objName === 'Serial') {
+        if (objName === 'Serial' || objName === 'USBSerial') {
           return this.handleSerialCall(method, args);
+        }
+        if (objName === 'std') {
+          if (method === 'min') return Math.min(this.asNumber(args[0]), this.asNumber(args[1]));
+          if (method === 'max') return Math.max(this.asNumber(args[0]), this.asNumber(args[1]));
+          if (method === 'clamp') {
+            return Math.max(
+              this.asNumber(args[1]),
+              Math.min(this.asNumber(args[2]), this.asNumber(args[0]))
+            );
+          }
+          if (method === 'abs') return Math.abs(this.asNumber(args[0]));
+          if (method === 'make_pair') return [args[0] ?? 0, args[1] ?? 0];
+          if (method === 'to_string') return this.asArduinoString(args[0]);
+          if (method === 'move') return args[0] ?? 0;
+          if (method === 'sort' && Array.isArray(args[0])) {
+            args[0].sort((a, b) => this.asNumber(a) - this.asNumber(b));
+            return 0;
+          }
+          return 0;
         }
         if (objName === 'time' || objName === 'utime') {
           if (method === 'sleep') {
@@ -1724,30 +2010,97 @@ export class ArduinoVM {
       }
 
       const rawObj = yield* this.evalExpr(node.callee.obj, scopes);
+      if (Array.isArray(rawObj)) {
+        if (method === 'size' || method === 'length') return rawObj.length;
+        if (method === 'empty') return rawObj.length === 0;
+        if (method === 'push_back' || method === 'emplace_back') {
+          rawObj.push(args[0] ?? 0);
+          return rawObj.length;
+        }
+        if (method === 'pop_back') {
+          rawObj.pop();
+          return 0;
+        }
+        if (method === 'clear') {
+          rawObj.length = 0;
+          return 0;
+        }
+        if (method === 'at') {
+          const i = Math.trunc(this.asNumber(args[0]));
+          return i >= 0 && i < rawObj.length ? rawObj[i] : 0;
+        }
+        if (method === 'front') return rawObj[0] ?? 0;
+        if (method === 'back') return rawObj[rawObj.length - 1] ?? 0;
+        if (method === 'fill') {
+          rawObj.fill(args[0] ?? 0);
+          return 0;
+        }
+        if (method === 'data') return rawObj;
+        if (method === 'begin') return 0;
+        if (method === 'end') return rawObj.length;
+        return 0;
+      }
       if (typeof rawObj === 'string') {
-        if (method === 'length') return rawObj.length;
+        if (method === 'length' || method === 'size') return rawObj.length;
+        if (method === 'empty') return rawObj.length === 0;
         if (method === 'toInt') return parseInt(rawObj.trim(), 10) || 0;
-        if (method === 'toFloat') return parseFloat(rawObj.trim()) || 0;
-        if (method === 'trim') return rawObj.trim();
+        if (method === 'toFloat' || method === 'toDouble') return parseFloat(rawObj.trim()) || 0;
+        if (method === 'trim') {
+          const nextStr = rawObj.trim();
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return nextStr;
+        }
         if (method === 'c_str') return rawObj;
+        if (method === 'charAt') {
+          const idx = Math.trunc(this.asNumber(args[0]));
+          return idx >= 0 && idx < rawObj.length ? rawObj[idx] : '';
+        }
         if (method === 'equals') return rawObj === this.asArduinoString(args[0]);
         if (method === 'equalsIgnoreCase') {
           return rawObj.toLowerCase() === this.asArduinoString(args[0]).toLowerCase();
         }
         if (method === 'startsWith') return rawObj.startsWith(this.asArduinoString(args[0]));
         if (method === 'endsWith') return rawObj.endsWith(this.asArduinoString(args[0]));
-        if (method === 'indexOf') {
+        if (method === 'indexOf' || method === 'find') {
           const needle = this.asArduinoString(args[0]);
           const from = args.length >= 2 ? Math.trunc(this.asNumber(args[1])) : 0;
           return rawObj.indexOf(needle, from);
         }
-        if (method === 'substring') {
+        if (method === 'substring' || method === 'substr') {
           const from = Math.max(0, Math.trunc(this.asNumber(args[0])));
           const to = args.length >= 2 ? Math.trunc(this.asNumber(args[1])) : rawObj.length;
-          return rawObj.substring(from, to);
+          return method === 'substr' ? rawObj.slice(from, from + to) : rawObj.substring(from, to);
         }
-        if (method === 'toLowerCase') return rawObj.toLowerCase();
-        if (method === 'toUpperCase') return rawObj.toUpperCase();
+        if (method === 'toLowerCase') {
+          const nextStr = rawObj.toLowerCase();
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return nextStr;
+        }
+        if (method === 'toUpperCase') {
+          const nextStr = rawObj.toUpperCase();
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return nextStr;
+        }
+        if (method === 'replace') {
+          const nextStr = rawObj.split(this.asArduinoString(args[0])).join(this.asArduinoString(args[1]));
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return nextStr;
+        }
+        if (method === 'remove') {
+          const idx = Math.max(0, Math.trunc(this.asNumber(args[0])));
+          const cnt =
+            args.length >= 2
+              ? Math.max(0, Math.trunc(this.asNumber(args[1])))
+              : Math.max(0, rawObj.length - idx);
+          const nextStr = rawObj.slice(0, idx) + rawObj.slice(idx + cnt);
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return nextStr;
+        }
+        if (method === 'concat') {
+          const nextStr = rawObj + this.asArduinoString(args[0]);
+          yield* this.assignLvalue(node.callee.obj, nextStr, scopes);
+          return true;
+        }
         return 0;
       }
       if (isArduinoObject(rawObj)) {
@@ -1765,6 +2118,21 @@ export class ArduinoVM {
           return 0;
         }
         return yield* this.handleLibraryMethod(rawObj, method, args);
+      }
+      return 0;
+    }
+
+    if (node.callee.kind === 'Lambda') {
+      const lamVal = yield* this.evalExpr(node.callee, scopes);
+      if (isLambdaClosure(lamVal)) {
+        const fnScope = new Map<string, unknown>();
+        lamVal.params.forEach((p, idx) => fnScope.set(p.name, args[idx] ?? 0));
+        try {
+          yield* this.execBlock(lamVal.body, [...lamVal.closureScopes, fnScope]);
+        } catch (sig) {
+          if (sig instanceof ReturnSignal) return sig.value;
+          throw sig;
+        }
       }
       return 0;
     }
@@ -1928,15 +2296,66 @@ export class ArduinoVM {
         }
         case 'analogRead': {
           const pin = this.asPinString(args[0]);
+          const maxAdc = Math.max(1023, (1 << this.analogReadBits) - 1);
           if (pin in this.btInputOverrides.analogPins) {
-            return Math.min(1023, Math.max(0, Math.round(this.btInputOverrides.analogPins[pin])));
+            const scaled = Math.round((this.btInputOverrides.analogPins[pin] / 1023) * maxAdc);
+            return Math.min(maxAdc, Math.max(0, scaled));
           }
           const net = this.bridge.getNetlist();
           const v = net.getBoardPinInputVoltage(pin);
           if (v === null) return 0;
           const boardV = Math.max(0.1, this.bridge.board.voltage);
           const clamped = Math.min(boardV, Math.max(0, v));
-          return Math.round((clamped / boardV) * 1023);
+          return Math.round((clamped / boardV) * maxAdc);
+        }
+        case 'analogReadMilliVolts': {
+          const pin = this.asPinString(args[0]);
+          const boardV = Math.max(0.1, this.bridge.board.voltage);
+          if (pin in this.btInputOverrides.analogPins) {
+            return Math.round((this.btInputOverrides.analogPins[pin] / 1023) * boardV * 1000);
+          }
+          const net = this.bridge.getNetlist();
+          const v = net.getBoardPinInputVoltage(pin);
+          if (v === null) return 0;
+          return Math.round(Math.min(boardV, Math.max(0, v)) * 1000);
+        }
+        case 'analogReadResolution': {
+          this.analogReadBits = Math.max(9, Math.min(16, Math.trunc(this.asNumber(args[0] ?? 12))));
+          return 0;
+        }
+        case 'analogSetAttenuation':
+        case 'analogSetPinAttenuation': {
+          return 0;
+        }
+        case 'touchRead': {
+          const pin = this.asPinString(args[0]);
+          if (pin in this.btInputOverrides.digitalPins) {
+            return this.btInputOverrides.digitalPins[pin] ? 12 : 68;
+          }
+          const net = this.bridge.getNetlist();
+          const v = net.getBoardPinInputVoltage(pin);
+          if (v !== null && v < 1.2) return 14;
+          return 68;
+        }
+        case 'rgbLedWrite':
+        case 'neopixelWrite': {
+          const pin = this.asPinString(args[0]);
+          const r = Math.max(0, Math.min(255, Math.trunc(this.asNumber(args[1]))));
+          const g = Math.max(0, Math.min(255, Math.trunc(this.asNumber(args[2]))));
+          const b = Math.max(0, Math.min(255, Math.trunc(this.asNumber(args[3]))));
+          this.neopixelRgb = [r, g, b];
+          this.neopixelStripRgbs = [[r, g, b]];
+          const bright = Math.max(r, g, b) / 255;
+          const prev = this.pinStates[pin] ?? { mode: 'OUTPUT', digitalOut: 0, pwmDuty: 0, toneFreq: 0 };
+          this.pinStates[pin] = {
+            ...prev,
+            mode: 'OUTPUT',
+            digitalOut: bright > 0.05 ? 1 : 0,
+            pwmDuty: bright,
+            pwmActive: true,
+          };
+          this.recordLogicPin(pin, bright > 0.05 ? 1 : 0, 'pwm', true);
+          return 0;
         }
         case 'analogWrite': {
           const pin = this.asPinString(args[0]);
@@ -2123,8 +2542,15 @@ export class ArduinoVM {
         }
         case 'delay': {
           const ms = Math.max(0, this.asNumber(args[0]));
-          this.waitUntilMs = this.simTimeMs + ms;
-          yield;
+          const targetEnd = this.simTimeMs + ms;
+          this.waitUntilMs = targetEnd;
+          while (this.simTimeMs < targetEnd) {
+            yield;
+            if (this.bleWriteQueue.length > 0 && !this.drainingBleQueue) {
+              yield* this.flushBleWriteQueue();
+              this.waitUntilMs = targetEnd;
+            }
+          }
           return 0;
         }
         case 'delayMicroseconds': {
@@ -2287,6 +2713,48 @@ export class ArduinoVM {
           }
           return 0;
         }
+        case 'esp_random':
+          return Math.floor(Math.random() * 0xffffffff) >>> 0;
+        case 'esp_get_free_heap_size':
+        case 'esp_get_minimum_free_heap_size':
+          return Math.round(this.bridge.board.sramKB * 1024 * 0.72);
+        case 'esp_chip_info':
+          return 0;
+        case 'esp_sleep_enable_timer_wakeup': {
+          this.globalEnv.set('__esp_sleep_us', Math.max(0, this.asNumber(args[0])));
+          return 0;
+        }
+        case 'esp_sleep_enable_ext0_wakeup':
+        case 'esp_sleep_enable_ext1_wakeup':
+          return 0;
+        case 'esp_sleep_get_wakeup_cause':
+          return this.sleepWakeupCause;
+        case 'esp_deep_sleep_start':
+        case 'esp_light_sleep_start': {
+          const sleepUs = Number(this.globalEnv.get('__esp_sleep_us') ?? 0);
+          if (sleepUs > 0) {
+            this.sleepWakeupCause = 4; // ESP_SLEEP_WAKEUP_TIMER
+            this.waitUntilMs = this.simTimeMs + Math.min(5000, sleepUs / 1000);
+            yield;
+          }
+          return 0;
+        }
+        case 'esp_restart': {
+          this.bridge.onSerialPrint('[ESP32] Software restart requested.\n', true);
+          return 0;
+        }
+        case 'pdMS_TO_TICKS':
+          return Math.max(0, Math.round(this.asNumber(args[0])));
+        case 'vTaskDelay': {
+          const ms = Math.max(0, this.asNumber(args[0]));
+          this.waitUntilMs = this.simTimeMs + ms;
+          yield;
+          return 0;
+        }
+        case 'xTaskCreate':
+        case 'xTaskCreatePinnedToCore': {
+          return 1; // pdTRUE
+        }
         default: {
           const activeCtx = this.activeInstanceStack[this.activeInstanceStack.length - 1];
           if (activeCtx && activeCtx.cls.methods[fn]) {
@@ -2308,7 +2776,22 @@ export class ArduinoVM {
             }
             return 0;
           }
-          const userFn = this.functions.get(fn);
+          const localCallable = this.lookup(fn, scopes);
+          if (isLambdaClosure(localCallable)) {
+            const fnScope = new Map<string, unknown>();
+            localCallable.params.forEach((p, idx) => {
+              fnScope.set(p.name, args[idx] ?? 0);
+            });
+            try {
+              yield* this.execBlock(localCallable.body, [...localCallable.closureScopes, fnScope]);
+            } catch (sig) {
+              if (sig instanceof ReturnSignal) return sig.value;
+              throw sig;
+            }
+            return 0;
+          }
+          const targetFnName = isFnRef(localCallable) ? localCallable.name : fn;
+          const userFn = this.functions.get(targetFnName);
           if (userFn) {
             const fnScope = new Map<string, unknown>();
             userFn.params.forEach((p, idx) => {
@@ -4698,8 +5181,57 @@ export class ArduinoVM {
         }
         return 0;
       }
+      case 'ESPClass': {
+        const b = this.bridge.board;
+        if (method === 'getChipModel') {
+          if (b.id.includes('s3') || b.fqbn.includes('esp32s3')) return 'ESP32-S3';
+          if (b.id.includes('s2') || b.fqbn.includes('esp32s2')) return 'ESP32-S2';
+          if (b.id.includes('c3') || b.fqbn.includes('esp32c3')) return 'ESP32-C3';
+          if (b.id.includes('c6') || b.fqbn.includes('esp32c6')) return 'ESP32-C6';
+          if (b.id.includes('h2') || b.fqbn.includes('esp32h2')) return 'ESP32-H2';
+          return b.mcu || 'ESP32-D0WDQ6';
+        }
+        if (method === 'getChipRevision') return 3;
+        if (method === 'getChipCores') return b.id.includes('c3') || b.id.includes('s2') ? 1 : 2;
+        if (method === 'getCpuFreqMHz') return Math.round(b.clockHz / 1_000_000);
+        if (method === 'getHeapSize') return b.sramKB * 1024;
+        if (method === 'getFreeHeap' || method === 'getMinFreeHeap') return Math.round(b.sramKB * 1024 * 0.72);
+        if (method === 'getMaxAllocHeap') return Math.round(b.sramKB * 1024 * 0.45);
+        if (method === 'getPsramSize') return (b.psramKB ?? 0) * 1024;
+        if (method === 'getFreePsram') return Math.round((b.psramKB ?? 0) * 1024 * 0.85);
+        if (method === 'getFlashChipSize') return b.flashKB * 1024;
+        if (method === 'getFlashChipSpeed') return 80_000_000;
+        if (method === 'getEfuseMac') return 0xec6260a1b2c3;
+        if (method === 'getSdkVersion') return 'v5.1.4';
+        if (method === 'restart') {
+          this.bridge.onSerialPrint('[ESP] System restart requested.\n', true);
+          return 0;
+        }
+        if (method === 'deepSleep') {
+          const us = Math.max(0, this.asNumber(args[0]));
+          this.sleepWakeupCause = 4;
+          this.waitUntilMs = this.simTimeMs + Math.min(5000, us / 1000);
+          yield;
+          return 0;
+        }
+        return 0;
+      }
+      case 'ESPUSB':
+      case 'USBCDC':
+      case 'HWCDC': {
+        if (method === 'enableDFU') return 0;
+        return this.handleSerialCall(method, args);
+      }
       case 'BluetoothSerial': {
         if (method === 'begin') {
+          const btMode = getEffectiveBluetoothSupport(this.bridge.board);
+          if (btMode !== 'CLASSIC_AND_BLE') {
+            this.bridge.onSerialPrint(
+              `[Bluetooth Error] ${this.bridge.board.name} tidak menyokong Bluetooth Classic (SPP). Gunakan BLEDevice / NimBLEDevice.\n`,
+              true
+            );
+            return false;
+          }
           const devName = this.asArduinoString(args[0]) || 'ESP32_BT_Sim';
           this.bridge.onWirelessEvent?.({
             btClassicConnected: true,
@@ -4797,14 +5329,28 @@ export class ArduinoVM {
         if (method === 'createCharacteristic') {
           const ch = this.makeObj('BLECharacteristic', []);
           ch.meta.uuid = this.asArduinoString(args[0]);
+          ch.meta.properties = args.length >= 2 ? Math.trunc(this.asNumber(args[1])) : 0;
+          ch.meta.val = '';
+          ch.meta.descriptors = [];
+          this.bleCharacteristics.push(ch);
           return ch;
+        }
+        if (method === 'start') {
+          inst.meta.started = true;
+          return true;
         }
         return 0;
       }
       case 'BLECharacteristic': {
-        if (method === 'setValue' || method === 'notify') {
-          const val = method === 'setValue' ? this.asArduinoString(args[0]) : String(inst.meta.val ?? '');
-          if (method === 'setValue') inst.meta.val = val;
+        if (method === 'setValue') {
+          inst.meta.val = this.asArduinoString(args[0]);
+          return 0;
+        }
+        if (method === 'getValue') {
+          return String(inst.meta.val ?? '');
+        }
+        if (method === 'notify' || method === 'indicate') {
+          const val = String(inst.meta.val ?? '');
           this.bridge.onWirelessEvent?.({
             packet: {
               protocol: 'BLE',
@@ -4815,8 +5361,19 @@ export class ArduinoVM {
           });
           return 0;
         }
+        if (method === 'addDescriptor') {
+          const descs = Array.isArray(inst.meta.descriptors) ? inst.meta.descriptors : [];
+          descs.push(args[0]);
+          inst.meta.descriptors = descs;
+          return 0;
+        }
+        if (method === 'setCallbacks') {
+          inst.meta.callbacks = args[0];
+          return 0;
+        }
         return 0;
       }
+      case 'BLE2902':
       case 'BLEBeacon':
       case 'BLEAdvertisementData':
         return 0;

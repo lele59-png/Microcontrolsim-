@@ -603,14 +603,32 @@ class BluetoothRemotePlugin : Plugin(), SensorEventListener {
             sensorsActive = true
         }
 
-        if (enableMic && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startMicLoop()
+        if (enableMic) {
+            if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                startMicLoop()
+            } else {
+                requestPermissionForAlias("audio", call, "sensorMicPermCallback")
+                return
+            }
         } else {
             stopMicLoop()
         }
 
         val ret = JSObject()
         ret.put("active", true)
+        ret.put("micActive", audioRunning.get())
+        call.resolve(ret)
+    }
+
+    @PermissionCallback
+    private fun sensorMicPermCallback(call: PluginCall) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) {
+            startMicLoop()
+        }
+        val ret = JSObject()
+        ret.put("active", true)
+        ret.put("micActive", granted && audioRunning.get())
         call.resolve(ret)
     }
 
@@ -630,24 +648,55 @@ class BluetoothRemotePlugin : Plugin(), SensorEventListener {
         stopMicLoop()
     }
 
+    private fun emitSensorTelemetryNow() {
+        val obj = JSObject()
+        obj.put("ax", Math.round(ax * 100.0) / 100.0)
+        obj.put("ay", Math.round(ay * 100.0) / 100.0)
+        obj.put("az", Math.round(az * 100.0) / 100.0)
+        obj.put("gx", Math.round(gx * 100.0) / 100.0)
+        obj.put("gy", Math.round(gy * 100.0) / 100.0)
+        obj.put("gz", Math.round(gz * 100.0) / 100.0)
+        obj.put("micPct", micPct)
+        notifyListeners("sensorData", obj)
+    }
+
     @SuppressLint("MissingPermission")
     private fun startMicLoop() {
         if (audioRunning.get()) return
-        val minBuf = AudioRecord.getMinBufferSize(8000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (minBuf <= 0) return
-        try {
-            val rec = AudioRecord(MediaRecorder.AudioSource.MIC, 8000, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2)
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
-                return
+        val rates = intArrayOf(16000, 44100, 48000, 8000)
+        val sources = intArrayOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            MediaRecorder.AudioSource.DEFAULT
+        )
+        var rec: AudioRecord? = null
+        for (src in sources) {
+            for (rate in rates) {
+                val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+                if (minBuf <= 0) continue
+                try {
+                    val candidate = AudioRecord(src, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuf * 2, 2048))
+                    if (candidate.state == AudioRecord.STATE_INITIALIZED) {
+                        rec = candidate
+                        break
+                    } else {
+                        candidate.release()
+                    }
+                } catch (_: Exception) {
+                }
             }
+            if (rec != null) break
+        }
+        val activeRec = rec ?: return
+        try {
             audioRunning.set(true)
-            rec.startRecording()
+            activeRec.startRecording()
             audioThread = Thread {
                 val buf = ShortArray(512)
+                var lastMicEmitMs = 0L
                 try {
                     while (audioRunning.get()) {
-                        val read = rec.read(buf, 0, buf.size)
+                        val read = activeRec.read(buf, 0, buf.size)
                         if (read > 0) {
                             var sum = 0.0
                             for (i in 0 until read) {
@@ -655,14 +704,22 @@ class BluetoothRemotePlugin : Plugin(), SensorEventListener {
                                 sum += s * s
                             }
                             val rms = sqrt(sum / read)
-                            micPct = ((rms / 14000.0) * 100.0).toInt().coerceIn(0, 100)
+                            micPct = ((rms / 6500.0) * 100.0).toInt().coerceIn(0, 100)
+                            val now = System.currentTimeMillis()
+                            if (now - lastMicEmitMs >= maxOf(sensorEmitMinIntervalMs, 70L) &&
+                                now - lastSensorEmitMs >= maxOf(sensorEmitMinIntervalMs, 70L)
+                            ) {
+                                lastMicEmitMs = now
+                                lastSensorEmitMs = now
+                                emitSensorTelemetryNow()
+                            }
                         }
                     }
                 } catch (_: Exception) {
                 } finally {
                     try {
-                        rec.stop()
-                        rec.release()
+                        activeRec.stop()
+                        activeRec.release()
                     } catch (_: Exception) {
                     }
                     micPct = 0
@@ -671,6 +728,10 @@ class BluetoothRemotePlugin : Plugin(), SensorEventListener {
             audioThread?.isDaemon = true
             audioThread?.start()
         } catch (_: Exception) {
+            try {
+                activeRec.release()
+            } catch (_: Exception) {
+            }
             audioRunning.set(false)
         }
     }
@@ -698,15 +759,7 @@ class BluetoothRemotePlugin : Plugin(), SensorEventListener {
         val now = System.currentTimeMillis()
         if (now - lastSensorEmitMs >= sensorEmitMinIntervalMs) {
             lastSensorEmitMs = now
-            val obj = JSObject()
-            obj.put("ax", Math.round(ax * 100.0) / 100.0)
-            obj.put("ay", Math.round(ay * 100.0) / 100.0)
-            obj.put("az", Math.round(az * 100.0) / 100.0)
-            obj.put("gx", Math.round(gx * 100.0) / 100.0)
-            obj.put("gy", Math.round(gy * 100.0) / 100.0)
-            obj.put("gz", Math.round(gz * 100.0) / 100.0)
-            obj.put("micPct", micPct)
-            notifyListeners("sensorData", obj)
+            emitSensorTelemetryNow()
         }
     }
 

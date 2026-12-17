@@ -80,9 +80,11 @@ if (fs.existsSync(manifestPath)) {
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
     '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+    '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
     '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
     '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',
     '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />',
+    '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
   ];
   const missing = entries.filter((line) => {
     const nameMatch = line.match(/android:name="([^"]+)"/);

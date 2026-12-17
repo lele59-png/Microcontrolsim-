@@ -6607,6 +6607,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           else if (protocol === 'GSM') vm.injectGsmIncomingSms(topicOrPeer, payload);
           else if (protocol === 'ESPNOW') vm.injectEspNowPacket(topicOrPeer, payload);
           else if (protocol === 'HTTP') vm.injectHttpRequest('POST', topicOrPeer, payload);
+          else if (protocol === 'BLE') vm.injectBleWrite(payload, topicOrPeer);
+          else if (protocol === 'BT_CLASSIC') vm.injectBtClassicData(payload);
           else {
             handleWirelessEvent({
               packet: { protocol, direction: 'RX', topicOrPeer, payload },
