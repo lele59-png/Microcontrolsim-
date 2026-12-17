@@ -130,7 +130,11 @@ export function getBoardPins(board: BoardDefinition): BoardPinPos[] {
   const extraDac = board.dacPins
     .filter((d) => !topPins.includes(d) && !analogList.includes(d))
     .slice(0, 2);
-  const botPins = ['3.3V', '5V', 'GND2', 'VIN', ...analogList, ...extraDac];
+  const extraDigital = board.digitalPins
+    .slice(14)
+    .filter((d) => !topPins.includes(d) && !analogList.includes(d) && !extraDac.includes(d))
+    .slice(0, 8);
+  const botPins = ['3.3V', '5V', 'GND2', 'VIN', ...analogList, ...extraDac, ...extraDigital];
   const botStep = botPins.length > 1 ? Math.min(17, (BOARD_W - 32) / (botPins.length - 1)) : 17;
 
   botPins.forEach((p, idx) => {

@@ -83,10 +83,18 @@ export interface UncertainConnectionItem {
   alternatives: Array<{ defId: string; label: string }>;
 }
 
+interface ComponentLinkSpec {
+  fromPin: string;
+  targetKey: string;
+  targetPin: string;
+  color?: string;
+}
+
 interface PlannedPart {
   key: string;
   defId: string;
   pinBindings: Array<[string, string]>;
+  componentLinks?: ComponentLinkSpec[];
   hintNames: string[];
   extraParams?: ComponentParams;
 }
@@ -1433,15 +1441,44 @@ function buildPlan(
     const low = hint.toLowerCase();
     const hints = aliasesForPin(pin, hint);
     if (low.includes('relay') || low.includes('geganti')) {
+      const hasRes = Boolean(definitions?.some((d) => d.id === 'resistor'));
+      const loadLedDef = definitions?.some((d) => d.id === 'led_yellow') ? 'led_yellow' : 'led_red';
+      const relayKey = `relay_${pin}`;
+      const resKey = `relay_res_${pin}`;
+      const loadKey = `relay_load_${pin}`;
       parts.push({
-        key: `relay_${pin}`,
+        key: relayKey,
         defId: 'relay',
         pinBindings: [
           ['VCC', '5V'],
           ['GND', 'GND'],
           ['IN', pin],
+          ['COM', '5V'],
+        ],
+        componentLinks: [
+          hasRes
+            ? { fromPin: 'NO', targetKey: resKey, targetPin: 'P1', color: '#f59e0b' }
+            : { fromPin: 'NO', targetKey: loadKey, targetPin: 'A', color: '#f59e0b' },
         ],
         hintNames: hints,
+      });
+      if (hasRes) {
+        parts.push({
+          key: resKey,
+          defId: 'resistor',
+          pinBindings: [],
+          componentLinks: [
+            { fromPin: 'P2', targetKey: loadKey, targetPin: 'A', color: '#f59e0b' },
+          ],
+          hintNames: [],
+          extraParams: { resistanceOhm: 220 },
+        });
+      }
+      parts.push({
+        key: loadKey,
+        defId: loadLedDef,
+        pinBindings: [['K', 'GND']],
+        hintNames: [],
       });
     } else if (low.includes('motor') || low.includes('fan') || low.includes('kipas')) {
       parts.push({
@@ -1579,6 +1616,7 @@ function adaptBindingsToComponent(
       ['VCC', vccPin === '3.3V' ? '5V' : vccPin],
       ['GND', 'GND'],
       ['IN', sigTarget],
+      ['COM', '5V'],
     ];
   }
 
@@ -1632,6 +1670,7 @@ function buildBindingsForDirectPinAlias(
         ['VCC', '5V'],
         ['GND', 'GND'],
         ['IN', pin],
+        ['COM', '5V'],
       ];
     case 'potentiometer':
       return [
@@ -1917,20 +1956,23 @@ export function analyzeSketchHardware(
         part.defId !== 'hcsr04'
           ? '3.3V'
           : bPin;
+      const isRelayCom = part.defId === 'relay' && compPin === 'COM';
       wiringSteps.push({
         componentName: name,
         componentDefId: part.defId,
         componentPin: compPin,
         boardPin: targetBoardPin,
         wireColor: getBindingWireColor(compPin, targetBoardPin),
-        noteMs:
-          targetBoardPin === '3.3V' && analysisBoard.family === 'esp32'
-            ? 'Guna rel 3.3V ESP32'
-            : undefined,
-        noteEn:
-          targetBoardPin === '3.3V' && analysisBoard.family === 'esp32'
-            ? 'Use ESP32 3.3V rail'
-            : undefined,
+        noteMs: isRelayCom
+          ? 'Suis magnetik COM → kuasa; NO → Perintang 220Ω → Lampu LED → GND'
+          : targetBoardPin === '3.3V' && analysisBoard.family === 'esp32'
+          ? 'Guna rel 3.3V ESP32'
+          : undefined,
+        noteEn: isRelayCom
+          ? 'Magnetic switch COM → power; NO → 220Ω Resistor → Load LED → GND'
+          : targetBoardPin === '3.3V' && analysisBoard.family === 'esp32'
+          ? 'Use ESP32 3.3V rail'
+          : undefined,
       });
     }
   }
@@ -2195,6 +2237,26 @@ function routeComponentBindings(
       } else {
         addWireSafe(ctx, wireIdPrefix, openHole.ref, `board:${targetPin}`, color, bindingSyncKey);
       }
+    } else if (bPin === 'GND') {
+      if (!ctx.topGndFed) {
+        ctx.topGndFed = true;
+        const feedRef = pickFreeRailRef(ctx, 'TN', 1);
+        ctx.occupiedHoleRefs.add(feedRef);
+        addWireSafe(ctx, railIdPrefix, 'board:GND', feedRef, '#1e293b', 'rail:TN');
+      }
+      const railRef = pickFreeRailRef(ctx, 'TN', 4);
+      ctx.occupiedHoleRefs.add(railRef);
+      addWireSafe(ctx, wireIdPrefix, pinDirectRef, railRef, color, bindingSyncKey);
+    } else if (bPin === '5V' || bPin === '3.3V' || bPin === 'VCC') {
+      if (!ctx.topVccFed) {
+        ctx.topVccFed = true;
+        const feedRef = pickFreeRailRef(ctx, 'TP', 2);
+        ctx.occupiedHoleRefs.add(feedRef);
+        addWireSafe(ctx, railIdPrefix, `board:${ctx.powerPin}`, feedRef, '#ef4444', 'rail:TP');
+      }
+      const railRef = pickFreeRailRef(ctx, 'TP', 5);
+      ctx.occupiedHoleRefs.add(railRef);
+      addWireSafe(ctx, wireIdPrefix, pinDirectRef, railRef, color, bindingSyncKey);
     } else {
       addWireSafe(ctx, wireIdPrefix, pinDirectRef, `board:${targetPin}`, color, bindingSyncKey);
     }
@@ -2598,6 +2660,13 @@ export function synthesizeCircuit(
     prefix: string;
     useSyncKey: boolean;
   }> = [];
+  const pendingLinks: Array<{
+    fromComp: PlacedComponent;
+    fromDef: ComponentDefinition;
+    links: ComponentLinkSpec[];
+  }> = [];
+  const partCompByKey = new Map<string, PlacedComponent>();
+  const allPlanKeys = new Set(plan.map((p) => p.key));
 
   const claimedPlanKeys = new Set<string>();
   const matchedExistingIds = new Set<string>();
@@ -2615,6 +2684,10 @@ export function synthesizeCircuit(
         const part = plan.find((p) => p.key === comp.syncKey && !claimedPlanKeys.has(p.key));
         if (part) {
           claimedPlanKeys.add(part.key);
+          partCompByKey.set(part.key, comp);
+          if (part.componentLinks && part.componentLinks.length > 0) {
+            pendingLinks.push({ fromComp: comp, fromDef: def, links: part.componentLinks });
+          }
           matchedExistingIds.add(comp.instanceId);
           const adapted = adaptBindingsToComponent(
             part.pinBindings,
@@ -2648,7 +2721,14 @@ export function synthesizeCircuit(
       allLabelsNorm
     );
     if (match && match.bindings.length > 0) {
-      if (match.planKey) claimedPlanKeys.add(match.planKey);
+      if (match.planKey) {
+        claimedPlanKeys.add(match.planKey);
+        partCompByKey.set(match.planKey, comp);
+        const matchedPart = plan.find((p) => p.key === match.planKey);
+        if (matchedPart?.componentLinks && matchedPart.componentLinks.length > 0) {
+          pendingLinks.push({ fromComp: comp, fromDef: def, links: matchedPart.componentLinks });
+        }
+      }
       matchedExistingIds.add(comp.instanceId);
       pendingBindings.push({
         comp,
@@ -2666,14 +2746,17 @@ export function synthesizeCircuit(
     const def = defById.get(part.defId);
     if (!def) continue;
 
-    // Look for an already-placed auto component with matching syncKey or same defId
+    // Look for an already-placed auto component with matching syncKey or unclaimed same defId
     const stableId = `autosync_${stableSyncSlug(part.key)}`;
     const existingMatch =
       existingAutoComps.find(
         (c) => !reusedAutoIds.has(c.instanceId) && (c.syncKey === part.key || c.instanceId === stableId)
       ) ??
       existingAutoComps.find(
-        (c) => !reusedAutoIds.has(c.instanceId) && c.defId === part.defId
+        (c) =>
+          !reusedAutoIds.has(c.instanceId) &&
+          c.defId === part.defId &&
+          (!c.syncKey || !allPlanKeys.has(c.syncKey))
       );
 
     let comp: PlacedComponent;
@@ -2709,6 +2792,10 @@ export function synthesizeCircuit(
 
     placed.push(comp);
     claimedPlanKeys.add(part.key);
+    partCompByKey.set(part.key, comp);
+    if (part.componentLinks && part.componentLinks.length > 0) {
+      pendingLinks.push({ fromComp: comp, fromDef: def, links: part.componentLinks });
+    }
 
     const vccTarget = board.voltage <= 3.3 ? '3.3V' : '5V';
     for (const [cp, bp] of part.pinBindings) {
@@ -2723,6 +2810,17 @@ export function synthesizeCircuit(
       prefix: 'autosync_w',
       useSyncKey: true,
     });
+  }
+
+  for (const { fromComp, links } of pendingLinks) {
+    for (const link of links) {
+      const toComp = partCompByKey.get(link.targetKey);
+      if (toComp) {
+        requiredAutoSyncKeys.add(
+          `${fromComp.instanceId}:${link.fromPin}->${toComp.instanceId}:${link.targetPin}`
+        );
+      }
+    }
   }
 
   if (placed.length === 0) return null;
@@ -2779,6 +2877,73 @@ export function synthesizeCircuit(
       prefix === 'autosync_w' ? 'autosync_w' : 'labelsync_rail',
       useSyncKey
     );
+  }
+
+  // Route component-to-component links (e.g., relay NO magnetic switch -> series resistor -> load LED/lamp)
+  for (const { fromComp, fromDef, links } of pendingLinks) {
+    for (const link of links) {
+      const toComp = partCompByKey.get(link.targetKey);
+      const toDef = toComp ? defById.get(toComp.defId) : undefined;
+      if (!toComp || !toDef) continue;
+      const linkSyncKey = `${fromComp.instanceId}:${link.fromPin}->${toComp.instanceId}:${link.targetPin}`;
+
+      const [fx, fy] = getRotatedComponentPinPos(fromComp, fromDef, link.fromPin);
+      const fromHole = findNearestBreadboardHole(fx, fy, 6);
+      const fromDirectRef = `${fromComp.instanceId}:${link.fromPin}`;
+
+      const [tx, ty] = getRotatedComponentPinPos(toComp, toDef, link.targetPin);
+      const toHole = findNearestBreadboardHole(tx, ty, 6);
+      const toDirectRef = `${toComp.instanceId}:${link.targetPin}`;
+
+      const matchesPinOrStrip = (ref: string, directRef: string, hole?: ReturnType<typeof findNearestBreadboardHole>) => {
+        if (ref === directRef) return true;
+        if (!hole) return false;
+        const h = getHoleByRef(ref);
+        return Boolean(h && h.stripId === hole.stripId);
+      };
+
+      const alreadyLinked = ctx.wires.some(
+        (w) =>
+          (matchesPinOrStrip(w.fromRef, fromDirectRef, fromHole) &&
+            matchesPinOrStrip(w.toRef, toDirectRef, toHole)) ||
+          (matchesPinOrStrip(w.toRef, fromDirectRef, fromHole) &&
+            matchesPinOrStrip(w.fromRef, toDirectRef, toHole))
+      );
+      if (alreadyLinked) continue;
+
+      // Respect manual user wires already connected to an off-board relay switch contact (e.g. NO/NC)
+      const hasManualFromWire =
+        !fromHole &&
+        ctx.wires.some(
+          (w) =>
+            !w.id.startsWith('autosync_') &&
+            !w.id.startsWith('labelsync_') &&
+            (w.fromRef === fromDirectRef || w.toRef === fromDirectRef)
+        );
+      if (hasManualFromWire) continue;
+
+      const fromRef = fromHole
+        ? (() => {
+            const open =
+              findOpenHoleOnStrip(fromHole.ref, ctx.occupiedHoleRefs, true, ctx.blockedHoleRefs) ??
+              fromHole;
+            ctx.occupiedHoleRefs.add(open.ref);
+            return open.ref;
+          })()
+        : fromDirectRef;
+
+      const toRef = toHole
+        ? (() => {
+            const open =
+              findOpenHoleOnStrip(toHole.ref, ctx.occupiedHoleRefs, true, ctx.blockedHoleRefs) ??
+              toHole;
+            ctx.occupiedHoleRefs.add(open.ref);
+            return open.ref;
+          })()
+        : toDirectRef;
+
+      addWireSafe(ctx, 'autosync_w', fromRef, toRef, link.color ?? '#f59e0b', linkSyncKey);
+    }
   }
 
   return { components: placed, wires: ctx.wires };

@@ -2183,13 +2183,17 @@ export function buildComponent3D(
     }
 
     case 'relay': {
-      addComponentLeads(group, def, 0.30, 0.034, pinSink, {
+      const bottomLeadDef: ComponentDefinition = {
+        ...def,
+        pins: def.pins.filter((p) => p.y >= 50),
+      };
+      addComponentLeads(group, bottomLeadDef, 0.30, 0.034, pinSink, {
         exitScaleX: 1,
         headerCarrier: true,
         pcbEdgeZ: d3 * 0.36,
       });
       const pcb = new THREE.Mesh(
-        new RoundedBoxGeometry(w3 * 0.92, 0.14, d3 * 0.85, 2, 0.03),
+        new RoundedBoxGeometry(w3 * 0.94, 0.14, d3 * 0.85, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.45 })
       );
       pcb.position.y = 0.34;
@@ -2209,11 +2213,11 @@ export function buildComponent3D(
         new RoundedBoxGeometry(1.65, 1.15, 1.35, 2, 0.04),
         cubeSideMat
       );
-      cube.position.set(-0.3, 0.98, -0.1);
+      cube.position.set(-0.35, 0.98, -0.1);
       cube.castShadow = true;
       const relaySticker = new THREE.Mesh(new THREE.PlaneGeometry(1.52, 1.22), relayTopMat);
       relaySticker.rotation.x = -Math.PI / 2;
-      relaySticker.position.set(-0.3, 1.56, -0.1);
+      relaySticker.position.set(-0.35, 1.56, -0.1);
 
       const ledMat = new THREE.MeshStandardMaterial({
         color: 0x16a34a,
@@ -2221,17 +2225,17 @@ export function buildComponent3D(
         emissiveIntensity: 0,
       });
       const indLed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.1, 0.14), ledMat);
-      indLed.position.set(1.05, 0.46, 0.45);
+      indLed.position.set(0.82, 0.46, 0.55);
 
       const term = new THREE.Mesh(
-        new RoundedBoxGeometry(0.65, 0.65, 1.4, 2, 0.03),
+        new RoundedBoxGeometry(0.68, 0.65, 1.65, 2, 0.03),
         new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.4 })
       );
-      term.position.set(1.25, 0.72, -0.1);
+      term.position.set(1.48, 0.72, -0.1);
       term.castShadow = true;
-      for (const sz of [-0.42, 0, 0.42]) {
+      for (const sz of [-0.7, -0.1, 0.5]) {
         const screw = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.06, 12), brassMat);
-        screw.position.set(1.25, 1.06, -0.1 + sz);
+        screw.position.set(1.55, 1.06, sz);
         group.add(screw);
       }
 

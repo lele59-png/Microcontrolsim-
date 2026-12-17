@@ -1365,17 +1365,86 @@ function drawComponentBody(
     ctx.stroke();
   } else if (model === 'relay') {
     drawBottomLeads(h - 10, 2.2);
+    // Dark carrier PCB base
+    ctx.fillStyle = '#0f172a';
+    roundRect(ctx, 2, 2, w - 4, h - 11, 4);
+    ctx.fill();
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    // Blue Songle relay coil cube
     ctx.fillStyle = '#0284c7';
-    roundRect(ctx, 2, 2, w - 4, h - 12, 4);
+    roundRect(ctx, 5, 5, 42, h - 22, 3);
     ctx.fill();
-    ctx.fillStyle = rt.relayClosed ? '#34d399' : '#ef4444';
+
+    // Mini magnetic switch contact indicator inside relay body (COM -> NO / NC)
+    const closed = Boolean(rt.relayClosed);
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+    ctx.lineWidth = 1.2;
     ctx.beginPath();
-    ctx.arc(w - 10, 10, 3.5, 0, Math.PI * 2);
-    ctx.fill();
+    ctx.moveTo(14, 24);
+    ctx.lineTo(24, 24);
+    ctx.stroke();
+    ctx.strokeStyle = closed ? '#34d399' : '#fbbf24';
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(24, 24);
+    ctx.lineTo(39, closed ? 33 : 15);
+    ctx.stroke();
+
     ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 8px "JetBrains Mono", monospace';
+    ctx.font = 'bold 6.8px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
-    ctx.fillText(rt.relayClosed ? 'RELAY ON' : 'RELAY 5V', w / 2, (h - 10) / 2);
+    ctx.textBaseline = 'middle';
+    ctx.fillText(closed ? 'MAG ON' : 'RELAY 5V', 26, h - 21);
+
+    // Status LED
+    ctx.fillStyle = closed ? '#34d399' : '#ef4444';
+    ctx.beginPath();
+    ctx.arc(52, 10, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Green 3-way screw terminal block (NC, COM, NO)
+    ctx.fillStyle = '#15803d';
+    roundRect(ctx, 60, 8, 16, 41, 3);
+    ctx.fill();
+    ctx.strokeStyle = '#166534';
+    ctx.lineWidth = 0.8;
+    ctx.stroke();
+
+    const termPins: Array<[string, number, boolean]> = [
+      ['NC', 17, !closed],
+      ['C', 29, true],
+      ['NO', 41, closed],
+    ];
+    for (const [lbl, py, activeTerm] of termPins) {
+      ctx.fillStyle = activeTerm ? '#fde047' : '#d97706';
+      ctx.beginPath();
+      ctx.arc(70, py, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(67.8, py);
+      ctx.lineTo(72.2, py);
+      ctx.stroke();
+
+      ctx.fillStyle = activeTerm ? '#a7f3d0' : '#cbd5e1';
+      ctx.font = 'bold 6px "JetBrains Mono", monospace';
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(lbl, 59, py);
+    }
+
+    // Bottom header pin labels (VCC, GND, IN)
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 5.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'bottom';
+    ctx.fillText('V', 23, h - 10);
+    ctx.fillText('G', 39, h - 10);
+    ctx.fillText('IN', 55, h - 10);
   } else if (model === 'ultrasonic') {
     drawBottomLeads(h - 12, 2.2);
     ctx.fillStyle = '#0369a1';

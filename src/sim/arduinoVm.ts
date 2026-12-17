@@ -243,6 +243,7 @@ export class ArduinoVM {
   private lastBreakLine = -1;
   private lastScopes: Map<string, unknown>[] = [];
   private builtinGlobalKeys = new Set<string>();
+  private charScopeVars = new WeakMap<Map<string, unknown>, Set<string>>();
 
   // Advanced IoT, GSM, LoRa & Multi-ESP32 peer state
   gsmState = {
@@ -1282,10 +1283,39 @@ export class ArduinoVM {
     return undefined;
   }
 
+  private isCharVarType(dataType: string): boolean {
+    const rawLastToken = dataType.split(/\s+/).pop() || dataType;
+    const baseType = rawLastToken.includes('::')
+      ? rawLastToken.split('::').pop() || rawLastToken
+      : rawLastToken;
+    return baseType === 'char' && !/\bunsigned\b/.test(dataType);
+  }
+
+  private markCharVar(scope: Map<string, unknown>, name: string): void {
+    let set = this.charScopeVars.get(scope);
+    if (!set) {
+      set = new Set<string>();
+      this.charScopeVars.set(scope, set);
+    }
+    set.add(name);
+  }
+
+  private coerceCharVal(v: unknown): unknown {
+    if (typeof v === 'string') return v.length > 0 ? v[0] : 0;
+    if (typeof v === 'number') {
+      const n = Math.trunc(v);
+      if (n > 0 && n <= 255) return String.fromCharCode(n);
+      if (n === 0) return 0;
+      return n;
+    }
+    return v;
+  }
+
   private assignVar(name: string, value: unknown, scopes: Map<string, unknown>[]): void {
     for (let i = scopes.length - 1; i >= 0; i--) {
       if (scopes[i].has(name)) {
-        scopes[i].set(name, value);
+        const isChar = this.charScopeVars.get(scopes[i])?.has(name);
+        scopes[i].set(name, isChar ? this.coerceCharVal(value) : value);
         return;
       }
     }
@@ -1413,8 +1443,14 @@ export class ArduinoVM {
       return;
     }
 
+    const isCharDecl = !node.isArray && this.isCharVarType(node.dataType);
+    if (isCharDecl) {
+      this.markCharVar(target, node.name);
+    }
+
     if (node.init) {
-      target.set(node.name, yield* this.evalExpr(node.init, scopes));
+      const initVal = yield* this.evalExpr(node.init, scopes);
+      target.set(node.name, isCharDecl ? this.coerceCharVal(initVal) : initVal);
     } else if (baseType === 'vector' || baseType === 'array') {
       target.set(node.name, []);
     } else if (
@@ -1800,10 +1836,8 @@ export class ArduinoVM {
         let nl = this.asNumber(l);
         let nr = this.asNumber(r);
         if (
-          node.operator === '<' ||
-          node.operator === '<=' ||
-          node.operator === '>' ||
-          node.operator === '>='
+          node.operator !== '==' &&
+          node.operator !== '!='
         ) {
           if (typeof l === 'string' && l.length === 1 && typeof r === 'string' && r.length === 1) {
             nl = l.charCodeAt(0);
@@ -5241,7 +5275,18 @@ export class ArduinoVM {
           return true;
         }
         if (method === 'println' || method === 'print') {
-          const msg = this.asArduinoString(args[0]);
+          const msg = args.length > 0 ? this.formatSerialValue(args[0], args[1]) : '';
+          this.bridge.onWirelessEvent?.({
+            packet: { protocol: 'BT_CLASSIC', direction: 'TX', topicOrPeer: 'SPP', payload: msg },
+          });
+          return msg.length;
+        }
+        if (method === 'write') {
+          const raw = args[0];
+          const msg =
+            typeof raw === 'number'
+              ? String.fromCharCode(Math.trunc(raw) & 0xff)
+              : this.asArduinoString(raw);
           this.bridge.onWirelessEvent?.({
             packet: { protocol: 'BT_CLASSIC', direction: 'TX', topicOrPeer: 'SPP', payload: msg },
           });
@@ -5249,6 +5294,31 @@ export class ArduinoVM {
         }
         if (method === 'available') return this.btRxQueue.length;
         if (method === 'read') return this.btRxQueue.length > 0 ? this.btRxQueue.shift()! : -1;
+        if (method === 'peek') return this.btRxQueue.length > 0 ? this.btRxQueue[0] : -1;
+        if (method === 'readString') {
+          let out = '';
+          while (this.btRxQueue.length > 0) {
+            out += String.fromCharCode(this.btRxQueue.shift()!);
+          }
+          return out;
+        }
+        if (method === 'readStringUntil') {
+          const delim =
+            typeof args[0] === 'number'
+              ? Math.trunc(args[0]) & 0xff
+              : (this.asArduinoString(args[0]).charCodeAt(0) || 10);
+          let out = '';
+          while (this.btRxQueue.length > 0) {
+            const b = this.btRxQueue.shift()!;
+            if (b === delim) break;
+            out += String.fromCharCode(b);
+          }
+          return out;
+        }
+        if (method === 'connected' || method === 'hasClient' || method === 'hasConnected') {
+          return true;
+        }
+        if (method === 'flush' || method === 'end') return 0;
         return 0;
       }
       case 'BLEDeviceClass': {

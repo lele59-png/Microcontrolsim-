@@ -2171,10 +2171,22 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             })()
           : undefined,
       };
-      const updatedComps = components.map((c) => {
+      let updatedComps = components.map((c) => {
         const def = definitions.find((d) => d.id === c.defId);
         return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, evalCtx) } : c;
       });
+      const relayFlipped = updatedComps.some(
+        (c, idx) => Boolean(c.runtimeState.relayClosed) !== Boolean(components[idx]?.runtimeState.relayClosed)
+      );
+      if (relayFlipped) {
+        const settledNl = solveCircuitNetlist(board, updatedComps, definitions, wires, pinStates);
+        const settledCtx = { ...evalCtx, netlist: settledNl };
+        updatedComps = updatedComps.map((c) => {
+          const def = definitions.find((d) => d.id === c.defId);
+          return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, settledCtx) } : c;
+        });
+        return { nl: settledNl, updatedComps };
+      }
       return { nl, updatedComps };
     },
     []
@@ -2449,10 +2461,23 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         })(),
       };
-      const updatedComps = cur.components.map((c) => {
+      let activeNl = nl;
+      let updatedComps = cur.components.map((c) => {
         const def = cur.definitions.find((d) => d.id === c.defId);
         return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, evalCtx) } : c;
       });
+      if (
+        updatedComps.some(
+          (c, idx) => Boolean(c.runtimeState.relayClosed) !== Boolean(cur.components[idx]?.runtimeState.relayClosed)
+        )
+      ) {
+        activeNl = solveCircuitNetlist(board, updatedComps, cur.definitions, cur.wires, vm.pinStates);
+        const settledCtx = { ...evalCtx, netlist: activeNl, dtMs: 0 };
+        updatedComps = updatedComps.map((c) => {
+          const def = cur.definitions.find((d) => d.id === c.defId);
+          return def ? { ...c, runtimeState: evaluateComponentBehavior(c, def, settledCtx) } : c;
+        });
+      }
 
       const activeBuzzer = updatedComps.find((c) => c.runtimeState.buzzerOn && c.runtimeState.buzzerFreq > 0);
       if (activeBuzzer) {
@@ -2462,7 +2487,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Throttled electrical fault & burnout alerting
-      const critFaults = nl.faults.filter((f) => f.severity === 'CRITICAL');
+      const critFaults = activeNl.faults.filter((f) => f.severity === 'CRITICAL');
       const burntComps = updatedComps.filter((c) => c.runtimeState.damaged);
       const faultSig = `${critFaults.map((f) => f.type + f.pinOrNet).join(',')}|${burntComps.map((c) => c.instanceId).join(',')}`;
       let faultLogLine: SerialLogLine | null = null;
@@ -2505,12 +2530,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
         for (const aPin of board.analogPins.slice(0, 8)) {
-          const inv = nl.getBoardPinInputVoltage(aPin);
+          const inv = activeNl.getBoardPinInputVoltage(aPin);
           if (inv !== null) voltages[aPin] = inv;
         }
         for (const dPin of board.digitalPins) {
           if (voltages[dPin] === undefined) {
-            const inv = nl.getBoardPinInputVoltage(dPin);
+            const inv = activeNl.getBoardPinInputVoltage(dPin);
             if (inv !== null) voltages[dPin] = inv;
           }
         }
@@ -2536,7 +2561,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setState((s) => ({
         ...s,
         pinStates: { ...vm.pinStates },
-        netlist: nl,
+        netlist: activeNl,
         components: updatedComps,
         simTimeMs: vm.simTimeMs,
         activeSimLine: vm.currentLine,

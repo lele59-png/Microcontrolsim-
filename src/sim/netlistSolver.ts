@@ -191,6 +191,12 @@ export function solveCircuitNetlist(
       if (comp.runtimeState.toggled || comp.runtimeState.pressed) {
         uf.union(`${comp.instanceId}:P1`, `${comp.instanceId}:P2`);
       }
+    } else if (def.model === 'relay') {
+      if (comp.runtimeState.relayClosed) {
+        uf.union(`${comp.instanceId}:COM`, `${comp.instanceId}:NO`);
+      } else {
+        uf.union(`${comp.instanceId}:COM`, `${comp.instanceId}:NC`);
+      }
     }
   }
 
