@@ -177,6 +177,15 @@ const BASE_TYPES = new Set([
   'IRrecv',
   'decode_results',
   'WiFiClient',
+  'WiFiClientSecure',
+  'WiFiServer',
+  'WiFiUDP',
+  'WiFiMulti',
+  'WebServer',
+  'ESP8266WebServer',
+  'IPAddress',
+  'DNSServer',
+  'MDNSResponder',
   'PubSubClient',
   'HTTPClient',
   'BluetoothSerial',
@@ -890,8 +899,13 @@ class CppParser {
     private fileName: string,
     private errors: CompileDiagnostic[],
     private extraTypes: Set<string>,
-    private classesMap: Record<string, ClassDefPayload> = {}
+    private classesMap: Record<string, ClassDefPayload> = {},
+    private pythonMode = false
   ) {}
+
+  public parseExpression(): ASTNode {
+    return this.parseExpr();
+  }
 
   private ensureClassDef(name: string): ClassDefPayload {
     if (!this.classesMap[name]) {
@@ -2319,8 +2333,17 @@ class CppParser {
       this.expectPunc('}');
       return { kind: 'ArrayLiteral', elements: elems, line: c.line };
     }
-    // C++11/14/17 Lambda expression: [capture](params) mutable/noexcept -> Ret { body }
+    // Python list literal vs C++11/14/17 Lambda expression
     if (this.matchPunc('[')) {
+      if (this.pythonMode) {
+        const elems: ASTNode[] = [];
+        while (this.cur().kind !== 'EOF' && !(this.cur().kind === 'PUNC' && this.cur().value === ']')) {
+          elems.push(this.parseExpr());
+          if (!this.matchPunc(',')) break;
+        }
+        this.expectPunc(']');
+        return { kind: 'ArrayLiteral', elements: elems, line: c.line };
+      }
       let capDepth = 1;
       while (this.cur().kind !== 'EOF' && capDepth > 0) {
         const tk = this.next();
@@ -2430,15 +2453,8 @@ function stripPyComment(raw: string): string {
 
 function parsePythonExprStr(exprStr: string, lineNum: number, fileName: string, errors: CompileDiagnostic[]): ASTNode {
   const toks = tokenizePythonExpr(exprStr, lineNum, fileName, errors);
-  const p = new CppParser(toks, fileName, errors, new Set());
-  // Parse single expression via private helper access through parseProgram fallback
-  const dummyWrapped = tokenizePythonExpr(`${exprStr};`, lineNum, fileName, errors);
-  const p2 = new CppParser(dummyWrapped, fileName, errors, new Set());
-  const prog = p2.parseProgram();
-  void p;
-  const first = prog.body[0];
-  if (first && first.kind === 'ExprStmt') return first.expression;
-  return { kind: 'Literal', value: 0, line: lineNum };
+  const p = new CppParser(toks, fileName, errors, new Set(), {}, true);
+  return p.parseExpression();
 }
 
 function parseMicroPythonFile(
@@ -2747,6 +2763,14 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
       MISO: board.spi.miso,
       SCK: board.spi.sck,
       SS: board.spi.ss,
+      WIFI_OFF: '0',
+      WIFI_STA: '1',
+      WIFI_AP: '2',
+      WIFI_AP_STA: '3',
+      WL_CONNECTED: '3',
+      HTTP_ANY: '0',
+      HTTP_GET: '1',
+      HTTP_POST: '2',
     };
     if (board.id === 'esp32_s3_devkit' || board.fqbn.includes('esp32s3')) {
       Object.assign(espMacros, {
@@ -2785,6 +2809,7 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
     } else if (board.id === 'esp32_h2' || board.fqbn.includes('esp32h2')) {
       Object.assign(espMacros, {
         CONFIG_IDF_TARGET_ESP32H2: '1',
+        ARDUINO_ESP32H2_DEV: '1',
         RGB_BUILTIN: board.ledBuiltin || '8',
         SOC_BLE_SUPPORTED: '1',
         SOC_BT_SUPPORTED: '1',
@@ -2797,7 +2822,11 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         SOC_BT_SUPPORTED: btMode !== 'NONE' ? '1' : '0',
         SOC_BT_CLASSIC_SUPPORTED: btMode === 'CLASSIC_AND_BLE' ? '1' : '0',
         CONFIG_BT_BLUEDROID_ENABLED: '1',
+        ...(board.id === 'esp32_cam' ? { CAMERA_MODEL_AI_THINKER: '1' } : {}),
       });
+    }
+    if ((board.psramKB ?? 0) > 0) {
+      espMacros.BOARD_HAS_PSRAM = '1';
     }
     return { ...base, ...espMacros };
   }
@@ -2916,9 +2945,15 @@ export function compileArduinoSketch(
           } else {
             if (matchedLib.architectures && matchedLib.architectures.length > 0 && !matchedLib.architectures.includes('*')) {
               const bArch = (board.fqbn.split(':')[1] || board.family || 'avr').toLowerCase();
+              const fqbnLow = String(board.fqbn || '').toLowerCase();
+              const idLow = board.id.toLowerCase();
               const okArch = matchedLib.architectures.some((a) => {
-                const low = a.toLowerCase();
-                return low === '*' || low === bArch || (bArch === 'renesas_uno' && low === 'renesas');
+                const low = a.trim().toLowerCase();
+                if (low === '*' || low === bArch) return true;
+                if (bArch === 'esp32' && low.startsWith('esp32')) {
+                  return low === 'esp32' || fqbnLow.includes(low) || idLow.includes(low.replace('esp32', ''));
+                }
+                return bArch === 'renesas_uno' && low === 'renesas';
               });
               if (!okArch) {
                 warnings.push({

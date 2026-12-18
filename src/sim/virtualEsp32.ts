@@ -205,7 +205,20 @@ export function buildVirtualEsp32Snapshot(params: {
 
   const isEspTarget = board.family === 'esp32' || board.id === 'esp8266';
 
-  const gpioMatrix: VirtualEsp32GpioEntry[] = ESP32_CORE_GPIOS.map((gpio) => {
+  const variantGpios: number[] =
+    board.family === 'esp32'
+      ? Array.from(
+          new Set(
+            [...board.digitalPins, ...board.dacPins, ...(board.ledBuiltin ? [board.ledBuiltin] : [])]
+              .map((p) => Number(p))
+              .filter((n) => Number.isInteger(n) && n >= 0)
+          )
+        ).sort((a, b) => a - b)
+      : ESP32_CORE_GPIOS;
+
+  const isClassicEsp32 = ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_cam'].includes(board.id);
+
+  const gpioMatrix: VirtualEsp32GpioEntry[] = variantGpios.map((gpio) => {
     const key = String(gpio);
     const st = pinStates[key] ?? pinStates[`D${gpio}`] ?? pinStates[`GPIO${gpio}`];
     const pwmDuty = st?.pwmDuty ?? 0;
@@ -218,15 +231,22 @@ export function buildVirtualEsp32Snapshot(params: {
       ? 3300
       : 0;
 
+    const tags: string[] = [];
+    if (board.ledBuiltin === key) tags.push('LED');
+    if (board.i2c.sda === key) tags.push('SDA');
+    if (board.i2c.scl === key) tags.push('SCL');
+    const isDac = board.dacPins.includes(key);
+    if (isDac) tags.push('DAC');
+
     return {
       gpio,
-      label: gpio === 2 ? 'GPIO2 (LED)' : gpio === 21 ? 'GPIO21 (SDA)' : gpio === 22 ? 'GPIO22 (SCL)' : `GPIO${gpio}`,
+      label: tags.length > 0 ? `GPIO${gpio} (${tags.join('/')})` : `GPIO${gpio}`,
       mode: st?.mode ?? 'INPUT',
       level: digitalHigh || pwmDuty >= 128 ? 'HIGH' : 'LOW',
       pwmDuty,
       analogMv,
-      dacActive: (gpio === 25 || gpio === 26) && pwmDuty > 0,
-      adcChannel: ADC1_PINS[gpio],
+      dacActive: isDac && pwmDuty > 0,
+      adcChannel: isClassicEsp32 ? ADC1_PINS[gpio] : undefined,
     };
   });
 
@@ -243,7 +263,7 @@ export function buildVirtualEsp32Snapshot(params: {
 
   const i2cFrames = busTraffic.filter((b) => b.protocol === 'I2C').length;
   const spiFrames = busTraffic.filter((b) => b.protocol === 'SPI').length;
-  const totalHeapBytes = isEspTarget ? 327680 : Math.max(2048, board.sramKB * 1024);
+  const totalHeapBytes = isEspTarget ? Math.max(327680, board.sramKB * 1024) : Math.max(2048, board.sramKB * 1024);
   const dynamicCompsMem = components.length * 640 + busTraffic.length * 48;
   const usedHeapBytes = Math.min(totalHeapBytes - 4096, 38400 + dynamicCompsMem);
   const freeHeapBytes = Math.max(0, totalHeapBytes - usedHeapBytes);
@@ -277,7 +297,7 @@ export function buildVirtualEsp32Snapshot(params: {
       totalHeapBytes,
       freeHeapBytes,
       usedHeapBytes,
-      psramTotalKB: isEspTarget ? 4096 : 0,
+      psramTotalKB: board.psramKB ?? 0,
       flashTotalKB: isEspTarget ? Math.max(4096, board.flashKB) : board.flashKB,
       sketchUsedBytes: compileResult?.flashBytes ?? 262144,
     },

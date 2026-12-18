@@ -540,15 +540,31 @@ export function validateHardwareAndSimulator(params: {
   // 2c-2. Board-Specific GPIO Electrical Compatibility (ESP32 input-only/flash/strapping/ADC2+WiFi, AVR PWM)
   const combinedSrc = files.map((f) => f.content).join('\n');
   if (board.family === 'esp32') {
-    const espInputOnly = new Set(['34', '35', '36', '39']);
-    const espFlashPins = new Set(['6', '7', '8', '9', '10', '11']);
-    const espStrappingPins = new Set(['0', '2', '12', '15']);
+    const isClassicEsp32 =
+      board.id === 'esp32' ||
+      board.id === 'esp32_wroom_32' ||
+      board.id === 'esp32_wrover' ||
+      board.id === 'esp32_cam';
+    const espInputOnly = isClassicEsp32 ? new Set(['34', '35', '36', '39']) : new Set<string>();
+    const espFlashPins = isClassicEsp32 ? new Set(['6', '7', '8', '9', '10', '11']) : new Set<string>();
+    const espStrappingPins =
+      board.id === 'esp32_s3_devkit'
+        ? new Set(['0', '3', '45', '46'])
+        : board.id === 'esp32_s2'
+        ? new Set(['0', '45', '46'])
+        : board.id === 'esp32_c3_supermini'
+        ? new Set(['2', '8', '9'])
+        : board.id === 'esp32_c6'
+        ? new Set(['4', '5', '8', '9', '15'])
+        : board.id === 'esp32_h2'
+        ? new Set(['2', '3', '8', '9', '25'])
+        : new Set(['0', '2', '12', '15']);
     const espAdc2Pins = new Set(['0', '2', '4', '12', '13', '14', '15', '25', '26', '27']);
     const usesWifi =
       /#include\s*[<"](?:WiFi|WiFiClientSecure|esp_now|WebServer|HTTPClient)\.h[">]|\bWiFi\.begin\b/.test(combinedSrc);
 
     for (const [gpio, claims] of gpioClaims.entries()) {
-      if (espFlashPins.has(gpio) && (board.id === 'esp32' || board.id === 'esp32_cam')) {
+      if (espFlashPins.has(gpio)) {
         items.push({
           id: `hw-esp32-flash-${gpio}`,
           domain: 'HARDWARE',

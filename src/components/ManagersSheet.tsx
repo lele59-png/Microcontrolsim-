@@ -47,10 +47,13 @@ import {
   searchRegistryEntries,
 } from '../data/libraryRegistry';
 import { ANDROID_LIBRARIES_PATH } from '../data/deviceStorageFolder';
+import { resolveBoardCoreId } from '../data/boardPackages';
+import { CORE_VIRTUAL_HEADERS } from '../data/coreHeaders';
 import { useIde } from '../state/useIdeStore';
 import { ReleaseDownloadControls } from './ReleaseDownloadControls';
 import { BREADBOARD_COLOR_OPTIONS } from '../types/models';
 import { EditorAndAutoSaveSettings } from './EditorAndAutoSaveSettings';
+import { Esp32PinoutModal } from './Esp32PinoutModal';
 
 const DEFAULT_PLUGIN_JSON = `{
   "id": "custom_uv_sensor",
@@ -167,6 +170,11 @@ export const ManagersSheet: React.FC = () => {
   const [selectedRegistryVersions, setSelectedRegistryVersions] = useState<Record<string, string>>({});
   const [selectedCoreVersions, setSelectedCoreVersions] = useState<Record<string, string>>({});
   const [showRegistryCatalog, setShowRegistryCatalog] = useState(true);
+  const [showEsp32PinoutModal, setShowEsp32PinoutModal] = useState(false);
+  const [pinoutInitialBoardId, setPinoutInitialBoardId] = useState<string | undefined>(undefined);
+  const [showCoreHeaders, setShowCoreHeaders] = useState(false);
+  const [previewCoreHeader, setPreviewCoreHeader] = useState<string | null>('WebServer.h');
+  const [copiedCoreHeader, setCopiedCoreHeader] = useState(false);
 
   const isMs = state.lang === 'ms';
 
@@ -320,6 +328,17 @@ export const ManagersSheet: React.FC = () => {
                     {fam.toUpperCase()}
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPinoutInitialBoardId(selectedBoard.family === 'esp32' ? selectedBoard.id : 'esp32');
+                    setShowEsp32PinoutModal(true);
+                  }}
+                  className="min-h-8 py-1 px-3 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Cpu className="w-3.5 h-3.5 shrink-0" />
+                  <span>{isMs ? 'Rajah Pinout ESP32' : 'ESP32 Pinout Diagram'}</span>
+                </button>
               </div>
 
               {/* Collapsible Board Package Manager (Arduino, ESP32, ESP8266, RP2040, STM32, Teensy) */}
@@ -520,7 +539,7 @@ export const ManagersSheet: React.FC = () => {
                   .map((b) => {
                     const active = b.id === selectedBoard.id;
                     const inspected = inspectBoardId === b.id;
-                    const coreId = b.fqbn.split(':').slice(0, 2).join(':');
+                    const coreId = resolveBoardCoreId(b);
                     const corePkg = boardPackages.find((p) => p.id === coreId);
                     const coreInstalled = Boolean(corePkg?.installed);
                     return (
@@ -582,14 +601,28 @@ export const ManagersSheet: React.FC = () => {
                           <div>{b.voltage}V · {Math.round(b.clockHz / 1e6)}MHz</div>
                         </div>
 
-                        <div className="mt-2 flex items-center justify-between">
-                          <button
-                            type="button"
-                            onClick={() => setInspectBoardId(inspected ? null : b.id)}
-                            className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
-                          >
-                            {inspected ? t.close : t.jsonSpec}
-                          </button>
+                        <div className="mt-2 flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <button
+                              type="button"
+                              onClick={() => setInspectBoardId(inspected ? null : b.id)}
+                              className="text-[11px] text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                            >
+                              {inspected ? t.close : t.jsonSpec}
+                            </button>
+                            {b.family === 'esp32' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPinoutInitialBoardId(b.id);
+                                  setShowEsp32PinoutModal(true);
+                                }}
+                                className="text-[11px] text-teal-600 dark:text-teal-400 font-semibold hover:underline cursor-pointer"
+                              >
+                                {isMs ? 'Rajah Pinout (ADC/DAC/PWM)' : 'Pinout (ADC/DAC/PWM)'}
+                              </button>
+                            )}
+                          </div>
                           <span className="text-[10.5px] text-slate-500">
                             D:{b.digitalPins.length} · A:{b.analogPins.length} · PWM:{b.pwmPins.length}
                           </span>
@@ -1495,6 +1528,136 @@ export const ManagersSheet: React.FC = () => {
                   })}
               </div>
 
+              {/* Core & ESP32 Virtual Header Stubs Reference (WiFi.h, WebServer.h, Wire.h, SPI.h, etc.) */}
+              <section className="rounded-xl border border-teal-500/35 bg-teal-500/5 overflow-hidden">
+                <button
+                  type="button"
+                  onClick={() => setShowCoreHeaders((v) => !v)}
+                  className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)] cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Code2 className="w-4 h-4 text-teal-500 shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-bold text-xs sm:text-sm truncate">
+                        {isMs
+                          ? `Header Teras & Stub ESP32 Terpasang (${CORE_VIRTUAL_HEADERS.length} fail: WiFi.h, WebServer.h, ESPmDNS.h...)`
+                          : `Installed Core & ESP32 Header Stubs (${CORE_VIRTUAL_HEADERS.length} headers: WiFi.h, WebServer.h, ESPmDNS.h...)`}
+                      </div>
+                      <div className="text-[11px] text-slate-500 truncate">
+                        {isMs
+                          ? 'Semak deklarasi C++ teras yang sedia dikompil dan disimulasikan oleh IDE secara luar talian.'
+                          : 'Inspect built-in C++ core header stubs available for sketch compilation and web server simulation.'}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="flex items-center gap-1.5 text-[11px] font-mono-code text-teal-600 dark:text-teal-400 shrink-0">
+                    <span>{CORE_VIRTUAL_HEADERS.length}</span>
+                    {showCoreHeaders ? (
+                      <ChevronUp className="w-4 h-4" />
+                    ) : (
+                      <ChevronDown className="w-4 h-4" />
+                    )}
+                  </span>
+                </button>
+
+                {showCoreHeaders && (() => {
+                  const filteredCoreHeaders = CORE_VIRTUAL_HEADERS.filter((ch) => {
+                    const q = libSearch.trim().toLowerCase();
+                    if (!q) return true;
+                    return (
+                      ch.header.toLowerCase().includes(q) ||
+                      ch.descriptionMs.toLowerCase().includes(q) ||
+                      ch.descriptionEn.toLowerCase().includes(q)
+                    );
+                  });
+                  const activeHdr =
+                    CORE_VIRTUAL_HEADERS.find((ch) => ch.header === previewCoreHeader) ?? null;
+
+                  return (
+                    <div className="p-3 space-y-2.5">
+                      {filteredCoreHeaders.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {filteredCoreHeaders.map((ch) => {
+                            const isViewing = previewCoreHeader === ch.header;
+                            return (
+                              <button
+                                key={ch.header}
+                                type="button"
+                                onClick={() => setPreviewCoreHeader(isViewing ? null : ch.header)}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-mono-code cursor-pointer transition-colors ${
+                                  isViewing
+                                    ? 'bg-teal-600 border-teal-500 text-white font-semibold'
+                                    : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] hover:border-teal-500'
+                                }`}
+                              >
+                                &lt;{ch.header}&gt;
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div className="py-3 px-3 rounded-lg border border-dashed border-[var(--ide-border-subtle)] text-center text-xs text-slate-500 space-y-1.5">
+                          <div>
+                            {isMs
+                              ? 'Tiada header teras sepadan dengan carian anda.'
+                              : 'No core header stubs match your search.'}
+                          </div>
+                          {libSearch && (
+                            <button
+                              type="button"
+                              onClick={() => setLibSearch('')}
+                              className="px-2.5 py-1 rounded-md border border-[var(--ide-border-subtle)] hover:border-teal-500 text-[11px] font-semibold text-teal-600 dark:text-teal-300 cursor-pointer"
+                            >
+                              {isMs ? 'Kosongkan Carian' : 'Clear Search'}
+                            </button>
+                          )}
+                        </div>
+                      )}
+
+                      {activeHdr && (
+                        <div className="rounded-lg border border-[var(--ide-border-subtle)] bg-slate-950 overflow-hidden">
+                          <div className="px-3 py-1.5 bg-slate-900 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                            <div className="min-w-0">
+                              <span className="font-mono-code font-bold text-teal-400">
+                                #include &lt;{activeHdr.header}&gt;
+                              </span>
+                              <span className="ml-2 text-slate-400">
+                                {isMs ? activeHdr.descriptionMs : activeHdr.descriptionEn}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono-code text-[10px]">
+                                {activeHdr.architectures.join(', ')}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(`#include <${activeHdr.header}>\n`);
+                                  setCopiedCoreHeader(true);
+                                  window.setTimeout(() => setCopiedCoreHeader(false), 1400);
+                                }}
+                                className="px-2 py-0.5 rounded bg-teal-600/20 hover:bg-teal-600/35 border border-teal-500/40 text-teal-300 text-[10px] font-semibold cursor-pointer"
+                              >
+                                {copiedCoreHeader
+                                  ? isMs
+                                    ? 'Disalin ✓'
+                                    : 'Copied ✓'
+                                  : isMs
+                                  ? 'Salin #include'
+                                  : 'Copy #include'}
+                              </button>
+                            </div>
+                          </div>
+                          <pre className="p-2.5 text-[10.5px] font-mono-code text-emerald-300 max-h-56 overflow-auto">
+                            {activeHdr.content}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </section>
+
               {/* Official Arduino Registry, Adafruit, Espressif & Community Online/Offline Catalog */}
               <section className="rounded-xl border border-indigo-500/35 bg-indigo-500/5 overflow-hidden">
                 <div className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 bg-[var(--ide-header-surface)] border-b border-[var(--ide-border-subtle)]">
@@ -2281,6 +2444,11 @@ export const ManagersSheet: React.FC = () => {
           )}
         </div>
       </div>
+      <Esp32PinoutModal
+        open={showEsp32PinoutModal}
+        onClose={() => setShowEsp32PinoutModal(false)}
+        initialBoardId={pinoutInitialBoardId}
+      />
     </div>
   );
 };

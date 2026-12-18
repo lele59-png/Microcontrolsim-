@@ -274,8 +274,10 @@ export class ArduinoVM {
   private mqttCallbacks: string[] = [];
   private mqttSubTopics = new Set<string>();
   private mqttRxQueue: Array<{ topic: string; payload: string }> = [];
-  private httpRoutes: Record<string, string> = {};
+  private httpRoutes: Record<string, string | LambdaClosureValue> = {};
+  private httpNotFoundHandler: string | LambdaClosureValue = '';
   private httpRequestQueue: Array<{ method: string; path: string; body?: string }> = [];
+  private currentHttpReq: { method: string; path: string; args: Record<string, string> } | null = null;
   private currentHttpResponse: { code: number; mime: string; body: string } | null = null;
   private espNowPeers: string[] = [];
   private espNowSendCbName = '';
@@ -445,7 +447,9 @@ export class ArduinoVM {
     this.mqttSubTopics.clear();
     this.mqttRxQueue = [];
     this.httpRoutes = {};
+    this.httpNotFoundHandler = '';
     this.httpRequestQueue = [];
+    this.currentHttpReq = null;
     this.currentHttpResponse = null;
     this.espNowPeers = [];
     this.espNowSendCbName = '';
@@ -475,14 +479,26 @@ export class ArduinoVM {
     this.globalEnv.set('U8G2_R1', 1);
     this.globalEnv.set('U8G2_R2', 2);
     this.globalEnv.set('U8G2_R3', 3);
+    this.globalEnv.set('WL_IDLE_STATUS', 0);
+    this.globalEnv.set('WL_NO_SSID_AVAIL', 1);
+    this.globalEnv.set('WL_SCAN_COMPLETED', 2);
     this.globalEnv.set('WL_CONNECTED', 3);
+    this.globalEnv.set('WL_CONNECT_FAILED', 4);
+    this.globalEnv.set('WL_CONNECTION_LOST', 5);
+    this.globalEnv.set('WL_DISCONNECTED', 6);
+    this.globalEnv.set('WIFI_OFF', 0);
     this.globalEnv.set('WIFI_STA', 1);
     this.globalEnv.set('WIFI_AP', 2);
     this.globalEnv.set('WIFI_AP_STA', 3);
     this.globalEnv.set('ESP_OK', 0);
     this.globalEnv.set('ESP_NOW_SEND_SUCCESS', 0);
+    this.globalEnv.set('HTTP_ANY', 0);
     this.globalEnv.set('HTTP_GET', 1);
     this.globalEnv.set('HTTP_POST', 2);
+    this.globalEnv.set('HTTP_PUT', 3);
+    this.globalEnv.set('HTTP_PATCH', 4);
+    this.globalEnv.set('HTTP_DELETE', 5);
+    this.globalEnv.set('HTTP_OPTIONS', 6);
     this.globalEnv.set('ADC_0db', 0);
     this.globalEnv.set('ADC_2_5db', 1);
     this.globalEnv.set('ADC_6db', 2);
@@ -510,6 +526,7 @@ export class ArduinoVM {
     this.globalEnv.set('USB', this.makeObj('ESPUSB', []));
     this.globalEnv.set('USBSerial', this.makeObj('USBCDC', ['0']));
     this.globalEnv.set('WiFi', this.makeObj('WiFiClass', []));
+    this.globalEnv.set('MDNS', this.makeObj('MDNSResponder', []));
     this.globalEnv.set('BLEDevice', this.makeObj('BLEDeviceClass', []));
     this.globalEnv.set('NimBLEDevice', this.makeObj('BLEDeviceClass', []));
     this.globalEnv.set('ArduinoBLE', this.makeObj('BLEDeviceClass', []));
@@ -1497,9 +1514,13 @@ export class ArduinoVM {
         'HardwareSerial',
         'LoRaClass',
         'WiFiServer',
+        'WiFiClientSecure',
+        'WiFiMulti',
         'WiFiUDP',
         'WebServer',
         'ESP8266WebServer',
+        'MDNSResponder',
+        'IPAddress',
         'Stepper',
         'AccelStepper',
         'PID',
@@ -2637,7 +2658,10 @@ export class ArduinoVM {
           return mx <= mn ? mn : mn + Math.floor(Math.random() * (mx - mn));
         }
         case 'String':
+        case 'str':
           return this.asArduinoString(args[0]);
+        case 'bool':
+          return this.isTruthy(args[0]);
         case 'int':
           return Math.trunc(this.asNumber(args[0]));
         case 'float':
@@ -4827,8 +4851,40 @@ export class ArduinoVM {
         }
         if (method === 'status') return inst.meta.connected ? 3 : 0;
         if (method === 'localIP') return String(inst.meta.ip ?? '192.168.4.102');
+        if (method === 'softAPIP') return '192.168.4.1';
         if (method === 'SSID') return String(inst.meta.ssid ?? 'StudioSim_WiFi');
         if (method === 'RSSI') return inst.meta.connected ? -46 : -100;
+        if (method === 'macAddress') return '24:6F:28:AB:CD:01';
+        if (method === 'disconnect') {
+          inst.meta.connected = false;
+          this.bridge.onWirelessEvent?.({ wifiConnected: false });
+          return true;
+        }
+        if (method === 'reconnect') {
+          inst.meta.connected = true;
+          this.bridge.onWirelessEvent?.({ wifiConnected: true });
+          return true;
+        }
+        if (method === 'setHostname') return true;
+        if (method === 'scanNetworks') return 2;
+        return 0;
+      }
+      case 'MDNSResponder': {
+        if (method === 'begin') {
+          const host = this.asArduinoString(args[0]) || 'esp32';
+          inst.meta.host = host;
+          this.bridge.onWirelessEvent?.({
+            packet: { protocol: 'HTTP', direction: 'SYS', topicOrPeer: `${host}.local`, payload: `mDNS responder active: http://${host}.local` },
+          });
+          return true;
+        }
+        if (method === 'addService' || method === 'addServiceTxt') return true;
+        return 0;
+      }
+      case 'IPAddress': {
+        if (method === 'toString') {
+          return inst.pins.length >= 4 ? inst.pins.slice(0, 4).join('.') : '192.168.4.1';
+        }
         return 0;
       }
       case 'PubSubClient': {
@@ -4919,7 +4975,7 @@ export class ArduinoVM {
       case 'WebServer':
       case 'ESP8266WebServer': {
         if (method === 'begin') {
-          const port = Math.trunc(this.asNumber(args[0] ?? 80)) || 80;
+          const port = Math.trunc(this.asNumber(args[0] ?? inst.pins[0] ?? 80)) || 80;
           inst.meta.port = port;
           this.bridge.onWirelessEvent?.({
             httpServerPort: port,
@@ -4930,9 +4986,24 @@ export class ArduinoVM {
         }
         if (method === 'on') {
           const path = this.asArduinoString(args[0]) || '/';
-          const fnName = isFnRef(args[1]) ? args[1].name : this.asArduinoString(args[1]);
-          if (fnName) this.httpRoutes[path] = fnName;
+          const fnCandidate = args.length >= 3 ? args[2] : args[1];
+          if (isLambdaClosure(fnCandidate)) {
+            this.httpRoutes[path] = fnCandidate;
+          } else {
+            const fnName = isFnRef(fnCandidate) ? fnCandidate.name : this.asArduinoString(fnCandidate);
+            if (fnName) this.httpRoutes[path] = fnName;
+          }
           this.bridge.onWirelessEvent?.({ httpRoutes: Object.keys(this.httpRoutes) });
+          return 0;
+        }
+        if (method === 'onNotFound') {
+          const fnCandidate = args[0];
+          if (isLambdaClosure(fnCandidate)) {
+            this.httpNotFoundHandler = fnCandidate;
+          } else {
+            const fnName = isFnRef(fnCandidate) ? fnCandidate.name : this.asArduinoString(fnCandidate);
+            if (fnName) this.httpNotFoundHandler = fnName;
+          }
           return 0;
         }
         if (method === 'send') {
@@ -4945,23 +5016,67 @@ export class ArduinoVM {
           });
           return 0;
         }
+        if (method === 'sendHeader' || method === 'close' || method === 'stop') {
+          return 0;
+        }
         if (method === 'handleClient') {
           while (this.httpRequestQueue.length > 0) {
             const req = this.httpRequestQueue.shift()!;
-            const handlerName = this.httpRoutes[req.path];
-            const fn = handlerName ? this.functions.get(handlerName) : undefined;
-            if (fn) {
+            const [rawPath, rawQuery = ''] = req.path.split('?');
+            const parsedArgs: Record<string, string> = {};
+            if (rawQuery) {
+              for (const pair of rawQuery.split('&')) {
+                const [k, v = ''] = pair.split('=');
+                if (k) parsedArgs[decodeURIComponent(k)] = decodeURIComponent(v);
+              }
+            }
+            this.currentHttpReq = {
+              method: req.method,
+              path: rawPath || '/',
+              args: parsedArgs,
+            };
+            const handler = this.httpRoutes[rawPath || '/'] || this.httpNotFoundHandler;
+            if (isLambdaClosure(handler)) {
               this.currentHttpResponse = null;
               try {
-                yield* this.execBlock(fn.body, [this.globalEnv, new Map()]);
+                yield* this.execBlock(handler.body, [...handler.closureScopes, new Map()]);
               } catch (sig) {
                 if (!(sig instanceof ReturnSignal)) throw sig;
               }
+            } else {
+              const fn = handler ? this.functions.get(handler) : undefined;
+              if (fn) {
+                this.currentHttpResponse = null;
+                try {
+                  yield* this.execBlock(fn.body, [this.globalEnv, new Map()]);
+                } catch (sig) {
+                  if (!(sig instanceof ReturnSignal)) throw sig;
+                }
+              }
             }
+            this.currentHttpReq = null;
           }
           return 0;
         }
-        if (method === 'arg') return '';
+        if (method === 'uri') return this.currentHttpReq?.path ?? '/';
+        if (method === 'method') return this.currentHttpReq?.method === 'POST' ? 2 : 1;
+        if (method === 'args') return Object.keys(this.currentHttpReq?.args ?? {}).length;
+        if (method === 'hasArg') {
+          const key = this.asArduinoString(args[0]);
+          return Boolean(this.currentHttpReq?.args && key in this.currentHttpReq.args);
+        }
+        if (method === 'arg') {
+          if (typeof args[0] === 'number') {
+            const vals = Object.values(this.currentHttpReq?.args ?? {});
+            return vals[Math.trunc(args[0])] ?? '';
+          }
+          const key = this.asArduinoString(args[0]);
+          return this.currentHttpReq?.args?.[key] ?? '';
+        }
+        if (method === 'argName') {
+          const keys = Object.keys(this.currentHttpReq?.args ?? {});
+          return keys[Math.trunc(this.asNumber(args[0] ?? 0))] ?? '';
+        }
         return 0;
       }
       case 'WiFiServer': {
@@ -4979,8 +5094,17 @@ export class ArduinoVM {
         }
         return 0;
       }
+      case 'WiFiClientSecure':
       case 'WiFiClient': {
-        if (method === 'connected') return Boolean(inst.meta.connected ?? true);
+        if (method === 'setInsecure' || method === 'setCACert' || method === 'setCertificate' || method === 'setPrivateKey') {
+          inst.meta.insecure = method === 'setInsecure';
+          return 0;
+        }
+        if (method === 'connect') {
+          inst.meta.connected = true;
+          return 1;
+        }
+        if (method === 'connected') return Boolean(inst.meta.connected ?? false);
         if (method === 'available') return this.httpRequestQueue.length > 0 ? 1 : 0;
         if (method === 'readStringUntil') {
           const req = this.httpRequestQueue.shift();
@@ -4990,7 +5114,7 @@ export class ArduinoVM {
           const msg = this.asArduinoString(args[0]);
           if (msg) {
             this.bridge.onWirelessEvent?.({
-              packet: { protocol: 'TCP', direction: 'TX', topicOrPeer: 'WiFiClient', payload: msg.slice(0, 120) },
+              packet: { protocol: 'TCP', direction: 'TX', topicOrPeer: inst.className, payload: msg.slice(0, 120) },
             });
           }
           return msg.length;
@@ -5226,7 +5350,8 @@ export class ArduinoVM {
           return b.mcu || 'ESP32-D0WDQ6';
         }
         if (method === 'getChipRevision') return 3;
-        if (method === 'getChipCores') return b.id.includes('c3') || b.id.includes('s2') ? 1 : 2;
+        if (method === 'getChipCores')
+          return b.id.includes('c3') || b.id.includes('c6') || b.id.includes('h2') || b.id.includes('s2') ? 1 : 2;
         if (method === 'getCpuFreqMHz') return Math.round(b.clockHz / 1_000_000);
         if (method === 'getHeapSize') return b.sramKB * 1024;
         if (method === 'getFreeHeap' || method === 'getMinFreeHeap') return Math.round(b.sramKB * 1024 * 0.72);
@@ -5804,6 +5929,9 @@ export class ArduinoVM {
     if (typeof v === 'boolean') return v;
     if (typeof v === 'number') return v !== 0;
     if (typeof v === 'string') return v.length > 0;
+    if (isArduinoObject(v) && (v.className === 'WiFiClient' || v.className === 'WiFiClientSecure')) {
+      return Boolean(v.meta.connected);
+    }
     return true;
   }
 

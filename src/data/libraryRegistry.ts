@@ -1019,10 +1019,16 @@ export function isLibraryCompatibleWithBoard(
   if (!architectures || architectures.length === 0) return true;
   if (architectures.some((a) => a.trim() === '*')) return true;
   const boardArch = resolveBoardArchitectureToken(board);
+  const fqbnLow = String(board.fqbn || '').toLowerCase();
+  const idLow = board.id.toLowerCase();
   return architectures.some((a) => {
     const clean = a.trim().toLowerCase();
     if (clean === '*') return true;
     if (clean === boardArch) return true;
+    if (boardArch === 'esp32' && clean.startsWith('esp32')) {
+      if (clean === 'esp32') return true;
+      if (fqbnLow.includes(clean) || idLow.includes(clean.replace('esp32', ''))) return true;
+    }
     if (boardArch === 'renesas_uno' && clean === 'renesas') return true;
     if (boardArch === 'mbed_giga' && (clean === 'mbed' || clean === 'stm32')) return true;
     return false;

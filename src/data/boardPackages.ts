@@ -104,11 +104,21 @@ export const BUILTIN_BOARD_PACKAGES: BoardCorePackage[] = [
     latestVersion: '3.1.1',
     availableVersions: ['3.1.1', '3.0.7', '3.0.5', '2.0.17'],
     indexUrl: ADDITIONAL_BOARD_MANAGER_URLS[0],
-    boards: ['ESP32 DevKit v1', 'ESP32-S2', 'ESP32-S3', 'ESP32-C3', 'ESP32-C6', 'ESP32-H2', 'ESP32-CAM'],
+    boards: [
+      'ESP32 DevKit V1',
+      'ESP32-WROOM-32 Module',
+      'ESP32-WROVER Module',
+      'ESP32-S2 Saola / DevKit',
+      'ESP32-S3 DevKitC-1',
+      'ESP32-C3 SuperMini',
+      'ESP32-C6 DevKitC-1',
+      'ESP32-H2 DevKitM-1',
+      'ESP32-CAM (AI-Thinker)',
+    ],
     installed: true,
     source: 'BUILTIN',
-    descriptionMs: 'SDK rasmi Espressif ESP32 dengan Wi-Fi, BLE, FreeRTOS, ESP-NOW, dan I2S/Kamera.',
-    descriptionEn: 'Official Espressif ESP32 SDK with Wi-Fi, BLE, FreeRTOS, ESP-NOW, and I2S/Camera.',
+    descriptionMs: 'SDK rasmi Espressif ESP32 untuk semua varian (ESP32, WROOM, WROVER, S2, S3, C3, C6, H2, CAM).',
+    descriptionEn: 'Official Espressif ESP32 SDK for all variants (ESP32, WROOM, WROVER, S2, S3, C3, C6, H2, CAM).',
   },
   {
     id: 'esp8266:esp8266',
@@ -178,18 +188,24 @@ export const BUILTIN_BOARD_PACKAGES: BoardCorePackage[] = [
 
 const PACKAGE_INDEX_STORAGE_KEY = 'arduinosim_board_packages_v1';
 const PACKAGE_INDEX_UPDATED_KEY = 'arduinosim_board_packages_updated_at';
-const ESP32_PREINSTALLED_MIGRATION_KEY = 'arduinosim_esp32_preinstalled_v1';
+const ESP32_PREINSTALLED_MIGRATION_KEY = 'arduinosim_esp32_preinstalled_v2';
 
 export function getInstalledCoreIds(packages: BoardCorePackage[]): string[] {
   return packages.filter((p) => p.installed).map((p) => p.id);
 }
 
 export function resolveBoardCoreId(board: BoardDefinition): string {
+  if (
+    board.family === 'esp32' ||
+    board.id.toLowerCase().startsWith('esp32') ||
+    String(board.fqbn || '').toLowerCase().startsWith('esp32:')
+  ) {
+    return 'esp32:esp32';
+  }
   const parts = String(board.fqbn || '').split(':');
   if (parts.length >= 2 && parts[0] && parts[1]) {
     return `${parts[0]}:${parts[1]}`;
   }
-  if (board.family === 'esp32') return 'esp32:esp32';
   if (board.family === 'esp8266' || board.id === 'esp8266') return 'esp8266:esp8266';
   if (board.family === 'rp2040' || board.id.startsWith('pico')) return 'rp2040:rp2040';
   return 'arduino:avr';
@@ -264,18 +280,21 @@ export function loadPersistedBoardPackages(installedCoreIdsFromCli: string[] = [
     }
   }
 
-  // Ensure built-in esp32:esp32 core is pre-installed on existing sessions unless user explicitly removes it afterwards
+  // Ensure built-in esp32:esp32 core (covering all ESP32 variants) is pre-installed and synced
   try {
     const alreadyMigrated = localStorage.getItem(ESP32_PREINSTALLED_MIGRATION_KEY) === '1';
     const esp32Pkg = byId.get('esp32:esp32');
+    const builtinEsp32 = BUILTIN_BOARD_PACKAGES.find((p) => p.id === 'esp32:esp32');
     if (esp32Pkg && !alreadyMigrated) {
       byId.set('esp32:esp32', {
         ...esp32Pkg,
+        boards: builtinEsp32?.boards ?? esp32Pkg.boards,
         installed: true,
         installedVersion: esp32Pkg.installedVersion || esp32Pkg.latestVersion || '3.1.1',
         source: esp32Pkg.source || 'BUILTIN',
       });
       localStorage.setItem(ESP32_PREINSTALLED_MIGRATION_KEY, '1');
+      persistBoardPackages(Array.from(byId.values()));
     }
   } catch {
     // ignore storage errors

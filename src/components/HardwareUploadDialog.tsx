@@ -24,7 +24,9 @@ import {
 } from 'lucide-react';
 import { describeUsbHardware, getElectronSerial, TERMUX_ARDUINO_CLI_BRIDGE_SCRIPT } from '../hardware/webSerialAndUploader';
 import { detectIncludesInCode, matchesLibraryHeader } from '../data/defaultLibraries';
+import { resolveBoardCoreId } from '../data/boardPackages';
 import { useIde } from '../state/useIdeStore';
+import { Esp32PinoutModal } from './Esp32PinoutModal';
 
 export const HardwareUploadDialog: React.FC = () => {
   const {
@@ -72,6 +74,7 @@ export const HardwareUploadDialog: React.FC = () => {
   const [pendingUploadAction, setPendingUploadAction] = useState<
     null | 'normal' | 'verify_compile_upload' | 'avr_blink_test' | 'esp_probe_only'
   >(null);
+  const [showEsp32Pinout, setShowEsp32Pinout] = useState(false);
   const fwInputRef = useRef<HTMLInputElement | null>(null);
   const logsContainerRef = useRef<HTMLDivElement | null>(null);
 
@@ -123,7 +126,7 @@ export const HardwareUploadDialog: React.FC = () => {
   const hw = state.hardware;
   const isEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
 
-  const requiredCore = selectedBoard.fqbn.split(':').slice(0, 2).join(':');
+  const requiredCore = resolveBoardCoreId(selectedBoard);
   const isRequiredCoreInstalled = hw.installedCores.includes(requiredCore);
   const isEsp32CoreInstalled = hw.installedCores.includes('esp32:esp32');
 
@@ -172,10 +175,18 @@ export const HardwareUploadDialog: React.FC = () => {
                   {isMs ? 'Pilih Board Sasaran (Manual — Board Manager)' : 'Select Target Board (Manual — Board Manager)'}
                 </span>
               </div>
-              <div className="flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
                 <span className="px-2 py-0.5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-600 dark:text-teal-300 font-mono-code text-[11px] font-semibold">
                   {selectedBoard.name} · {selectedBoard.fqbn} · {hw.uploadBaud} baud
                 </span>
+                <button
+                  type="button"
+                  onClick={() => setShowEsp32Pinout(true)}
+                  className="px-2 py-0.5 rounded-md border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 text-sky-600 dark:text-sky-300 text-[10.5px] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Cpu className="w-3 h-3" />
+                  <span>{isMs ? 'Pinout ESP32' : 'ESP32 Pinout'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={() => {
@@ -1272,6 +1283,11 @@ export const HardwareUploadDialog: React.FC = () => {
           </div>
         )}
       </div>
+      <Esp32PinoutModal
+        open={showEsp32Pinout}
+        onClose={() => setShowEsp32Pinout(false)}
+        initialBoardId={selectedBoard.family === 'esp32' ? selectedBoard.id : 'esp32'}
+      />
     </div>
   );
 };

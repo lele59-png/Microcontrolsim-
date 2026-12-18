@@ -374,6 +374,229 @@ void neopixelWrite(uint8_t pin, uint8_t red_val, uint8_t green_val, uint8_t blue
 #endif
 `,
   },
+  {
+    header: 'WiFi.h',
+    category: 'Communication',
+    architectures: ['esp32', 'esp8266', 'renesas_uno', 'rp2040'],
+    descriptionMs: 'Stub teras Wi-Fi ESP32 (STA/AP, WL_CONNECTED, localIP, RSSI, SSID, WiFiClient & WiFiServer).',
+    descriptionEn: 'Standard ESP32 Wi-Fi core header stub (STA/AP, WL_CONNECTED, localIP, RSSI, SSID, WiFiClient & WiFiServer).',
+    content: `#ifndef WiFi_h
+#define WiFi_h
+
+#include <Arduino.h>
+#include <WiFiClient.h>
+#include <WiFiServer.h>
+
+typedef enum {
+  WL_NO_SHIELD = 255,
+  WL_IDLE_STATUS = 0,
+  WL_NO_SSID_AVAIL = 1,
+  WL_SCAN_COMPLETED = 2,
+  WL_CONNECTED = 3,
+  WL_CONNECT_FAILED = 4,
+  WL_CONNECTION_LOST = 5,
+  WL_DISCONNECTED = 6
+} wl_status_t;
+
+typedef enum {
+  WIFI_OFF = 0,
+  WIFI_STA = 1,
+  WIFI_AP = 2,
+  WIFI_AP_STA = 3
+} WiFiMode_t;
+
+class IPAddress {
+  public:
+    IPAddress();
+    IPAddress(uint8_t first_octet, uint8_t second_octet, uint8_t third_octet, uint8_t fourth_octet);
+    String toString() const;
+};
+
+class WiFiClass {
+  public:
+    bool mode(WiFiMode_t m);
+    wl_status_t begin(const char* ssid, const char* passphrase = nullptr);
+    bool softAP(const char* ssid, const char* passphrase = nullptr, int channel = 1, int ssid_hidden = 0, int max_connection = 4);
+    IPAddress softAPIP();
+    IPAddress localIP();
+    wl_status_t status();
+    String SSID() const;
+    int32_t RSSI() const;
+    String macAddress();
+    bool disconnect(bool wifioff = false, bool eraseap = false);
+    bool reconnect();
+    bool setHostname(const char* hostname);
+    int scanNetworks(bool async = false, bool show_hidden = false);
+};
+
+extern WiFiClass WiFi;
+
+#endif
+`,
+  },
+  {
+    header: 'WiFiClient.h',
+    category: 'Communication',
+    architectures: ['esp32', 'esp8266', 'renesas_uno', 'rp2040'],
+    descriptionMs: 'Stub soket klien TCP WiFiClient (connect, connected, available, readStringUntil, print, println, stop).',
+    descriptionEn: 'Standard ESP32 WiFiClient TCP socket stub (connect, connected, available, readStringUntil, print, println, stop).',
+    content: `#ifndef WiFiClient_h
+#define WiFiClient_h
+
+#include <Arduino.h>
+
+class WiFiClient {
+  public:
+    WiFiClient();
+    int connect(const char* host, uint16_t port);
+    uint8_t connected();
+    int available();
+    int read();
+    String readString();
+    String readStringUntil(char terminator);
+    size_t write(uint8_t b);
+    size_t print(const String& s);
+    size_t println(const String& s = "");
+    void flush();
+    void stop();
+    operator bool() { return connected() != 0; }
+};
+
+#endif
+`,
+  },
+  {
+    header: 'WiFiServer.h',
+    category: 'Communication',
+    architectures: ['esp32', 'esp8266', 'renesas_uno', 'rp2040'],
+    descriptionMs: 'Stub pelayan soket TCP mentah WiFiServer (begin, available, accept, hasClient, stop).',
+    descriptionEn: 'Standard ESP32 WiFiServer raw TCP socket server stub (begin, available, accept, hasClient, stop).',
+    content: `#ifndef WiFiServer_h
+#define WiFiServer_h
+
+#include <Arduino.h>
+#include <WiFiClient.h>
+
+class WiFiServer {
+  public:
+    WiFiServer(uint16_t port = 80, uint8_t max_clients = 4);
+    void begin(uint16_t port = 0);
+    WiFiClient available();
+    WiFiClient accept();
+    bool hasClient();
+    void close();
+    void stop();
+};
+
+#endif
+`,
+  },
+  {
+    header: 'WebServer.h',
+    category: 'Communication',
+    architectures: ['esp32'],
+    descriptionMs: 'Stub pelayan HTTP ESP32 rasmi (WebServer server(80), on, onNotFound, send, handleClient, arg, hasArg, uri).',
+    descriptionEn: 'Standard ESP32 WebServer HTTP routing stub (WebServer server(80), on, onNotFound, send, handleClient, arg, hasArg, uri).',
+    content: `#ifndef WEBSERVER_H
+#define WEBSERVER_H
+
+#include <Arduino.h>
+#include <WiFi.h>
+
+enum HTTPMethod {
+  HTTP_ANY = 0,
+  HTTP_GET = 1,
+  HTTP_POST = 2,
+  HTTP_PUT = 3,
+  HTTP_PATCH = 4,
+  HTTP_DELETE = 5,
+  HTTP_OPTIONS = 6
+};
+
+typedef void (*THandlerFunction)(void);
+
+class WebServer {
+  public:
+    WebServer(int port = 80);
+    void begin();
+    void begin(uint16_t port);
+    void handleClient();
+    void close();
+    void stop();
+
+    void on(const String& uri, THandlerFunction handler);
+    void on(const String& uri, HTTPMethod method, THandlerFunction fn);
+    void onNotFound(THandlerFunction fn);
+
+    void send(int code, const char* content_type = nullptr, const String& content = String(""));
+    void sendHeader(const String& name, const String& value, bool first = false);
+
+    String uri();
+    HTTPMethod method();
+    WiFiClient client();
+    String arg(const String& name);
+    String arg(int i);
+    String argName(int i);
+    int args();
+    bool hasArg(const String& name);
+};
+
+#endif
+`,
+  },
+  {
+    header: 'HTTPClient.h',
+    category: 'Communication',
+    architectures: ['esp32', 'esp8266'],
+    descriptionMs: 'Stub klien HTTP REST ESP32 (begin, addHeader, GET, POST, getString, end).',
+    descriptionEn: 'Standard ESP32 HTTPClient REST API stub (begin, addHeader, GET, POST, getString, end).',
+    content: `#ifndef HTTPClient_H_
+#define HTTPClient_H_
+
+#include <Arduino.h>
+#include <WiFiClient.h>
+
+class HTTPClient {
+  public:
+    HTTPClient();
+    bool begin(const String& url);
+    bool begin(WiFiClient& client, const String& url);
+    void addHeader(const String& name, const String& value);
+    int GET();
+    int POST(const String& payload);
+    int PUT(const String& payload);
+    String getString();
+    int getSize();
+    void end();
+};
+
+#endif
+`,
+  },
+  {
+    header: 'ESPmDNS.h',
+    category: 'Communication',
+    architectures: ['esp32'],
+    descriptionMs: 'Stub penamaan hos setempat mDNS ESP32 (MDNS.begin("esp32"), addService) supaya http://esp32.local boleh disimulasi.',
+    descriptionEn: 'Standard ESP32 mDNS local hostname responder stub (MDNS.begin("esp32"), addService) for .local server sketches.',
+    content: `#ifndef ESP32MDNS_H
+#define ESP32MDNS_H
+
+#include <Arduino.h>
+
+class MDNSResponder {
+  public:
+    bool begin(const char* hostName);
+    void end();
+    bool addService(const char* service, const char* proto, uint16_t port);
+    bool addServiceTxt(const char* service, const char* proto, const char* key, const char* value);
+};
+
+extern MDNSResponder MDNS;
+
+#endif
+`,
+  },
 ];
 
 export function findCoreVirtualHeader(headerName: string): CoreHeaderVirtualFile | undefined {

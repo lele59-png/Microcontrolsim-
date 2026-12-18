@@ -141,7 +141,8 @@ export function getBoardPinReference(
   }
 
   const numPin = Number(pinName);
-  if (board.family === 'esp32' && [34, 35, 36, 39].includes(numPin)) {
+  const isClassicEsp32 = ['esp32', 'esp32_wroom_32', 'esp32_wrover', 'esp32_cam'].includes(board.id);
+  if (isClassicEsp32 && [34, 35, 36, 39].includes(numPin)) {
     functions.push('INPUT_ONLY');
     busNotesMs.push('Input sahaja (tiada output/pullup dalaman)');
     busNotesEn.push('Input-only GPIO (no output driver or internal pull-up)');
