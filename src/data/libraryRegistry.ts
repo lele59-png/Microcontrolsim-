@@ -1061,12 +1061,12 @@ export function analyzeLibraryDependenciesAndConflicts(params: {
       continue;
     }
 
-    // Standard C/AVR/ESP toolchain headers
+    // Standard C/AVR/ESP32 core toolchain headers
     if (
-      /^(stdint|stdbool|stddef|math|string|stdlib|stdio|inttypes|ctype|limits|float|pgmspace|pins_arduino|esp_wifi|esp_system|esp_err|esp_log|functionalinterrupt|ticker)\.h$/i.test(
+      /^(stdint|stdbool|stddef|math|string|stdlib|stdio|inttypes|ctype|limits|float|pgmspace|pins_arduino|esp|espmdns|dnsserver|update|wificlientsecure|wifiserver|wifimulti|nvs|nvs_flash|esp_wifi|esp_bt|esp_system|esp_err|esp_log|esp_sleep|esp_chip_info|esp_adc_cal|esp_mac|esp_random|esp_timer|esp_flash|esp_psram|esp32-hal-ledc|esp32-hal-rgb-led|esp32-hal-gpio|esp32-hal-adc|functionalinterrupt|ticker|usbcdc|usbhidkeyboard|usbhidmouse)\.h$/i.test(
         base
       ) ||
-      /^(avr|util|freertos)\//i.test(inc)
+      /^(avr|util|freertos|driver|soc)\//i.test(inc)
     ) {
       continue;
     }

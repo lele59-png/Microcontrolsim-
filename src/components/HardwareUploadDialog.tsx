@@ -619,35 +619,33 @@ export const HardwareUploadDialog: React.FC = () => {
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  {hw.cliAvailable && (
-                    <span
-                      className={`px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold ${
-                        isRequiredCoreInstalled
-                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
-                          : hw.installingCoreId === requiredCore
-                          ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
-                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
-                      }`}
-                    >
-                      {isRequiredCoreInstalled
-                        ? isMs
-                          ? `Core ${requiredCore}: Terpasang`
-                          : `Core ${requiredCore}: Installed`
+                  <span
+                    className={`px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold ${
+                      isRequiredCoreInstalled
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
                         : hw.installingCoreId === requiredCore
-                        ? isMs
-                          ? `Core ${requiredCore}: Sedang memasang...`
-                          : `Core ${requiredCore}: Installing...`
-                        : isMs
-                        ? `Core ${requiredCore}: Belum dipasang`
-                        : `Core ${requiredCore}: Not installed`}
-                    </span>
-                  )}
-                  {hw.cliAvailable && requiredCore !== 'esp32:esp32' && isEsp32CoreInstalled && (
+                        ? 'bg-sky-500/15 text-sky-600 dark:text-sky-300'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    }`}
+                  >
+                    {isRequiredCoreInstalled
+                      ? isMs
+                        ? `Core ${requiredCore}: Terpasang`
+                        : `Core ${requiredCore}: Installed`
+                      : hw.installingCoreId === requiredCore
+                      ? isMs
+                        ? `Core ${requiredCore}: Sedang memasang...`
+                        : `Core ${requiredCore}: Installing...`
+                      : isMs
+                      ? `Core ${requiredCore}: Belum dipasang`
+                      : `Core ${requiredCore}: Not installed`}
+                  </span>
+                  {requiredCore !== 'esp32:esp32' && isEsp32CoreInstalled && (
                     <span className="px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
                       {isMs ? 'Core esp32:esp32: Terpasang' : 'Core esp32:esp32: Installed'}
                     </span>
                   )}
-                  {hw.cliAvailable && (!isRequiredCoreInstalled || hw.missingCore) && (
+                  {(!isRequiredCoreInstalled || (hw.cliAvailable && hw.missingCore)) && (
                     <button
                       type="button"
                       disabled={hw.isBusy || hw.installingCoreId === (hw.missingCore || requiredCore)}

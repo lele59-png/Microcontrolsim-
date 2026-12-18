@@ -30,6 +30,7 @@ import {
 } from '../data/appUpdateChecker';
 import {
   getBoardIndexLastUpdated,
+  getInstalledCoreIds,
   loadPersistedBoardPackages,
   persistBoardPackages,
   refreshOnlineBoardPackageIndex,
@@ -1043,6 +1044,7 @@ const IdeContext = createContext<IdeContextValue | null>(null);
 export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const initialPrefs = useMemo(() => loadPrefs(), []);
   const initialDraft = useMemo(() => loadActiveDraftSnapshot(), []);
+  const initialBoardPackages = useMemo(() => loadPersistedBoardPackages([]), []);
   const firstExample = BUILTIN_EXAMPLES[0];
   const initialBoard = useMemo(() => {
     const wantedId = initialDraft?.boardId ?? firstExample.boardId;
@@ -1225,7 +1227,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       missingDriverHints: [],
       missingCore: null,
       installingCoreId: null,
-      installedCores: [],
+      installedCores: getInstalledCoreIds(initialBoardPackages),
       buildCacheStats: null,
     },
 
@@ -1371,9 +1373,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [ollamaStatus, setOllamaStatus] = useState<OllamaStatus | null>(null);
   const [ollamaPowerBusy, setOllamaPowerBusy] = useState(false);
 
-  const [boardPackages, setBoardPackages] = useState<BoardCorePackage[]>(() =>
-    loadPersistedBoardPackages([])
-  );
+  const [boardPackages, setBoardPackages] = useState<BoardCorePackage[]>(initialBoardPackages);
   const [boardIndexUpdatedAt, setBoardIndexUpdatedAt] = useState<number | null>(() =>
     getBoardIndexLastUpdated()
   );
@@ -3745,6 +3745,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (diag?.detectedBoards) {
       setCliDetectedBoards(diag.detectedBoards);
     }
+    const resolvedInstalledCores =
+      diag?.cliAvailable && diag.installedCores
+        ? diag.installedCores
+        : getInstalledCoreIds(boardPackagesRef.current);
     setState((s) => ({
       ...s,
       hardware: {
@@ -3753,7 +3757,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         cliPath: diag?.cliPath ?? null,
         bridgeOnline: bridgeOk,
         missingDriverHints: diag?.missingDriverDevices ?? [],
-        installedCores: diag?.installedCores ?? [],
+        installedCores: resolvedInstalledCores,
       },
     }));
   }, []);
@@ -7588,6 +7592,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           void refreshHardwareDiagnostics();
         }
+        let updatedCoreIds: string[] = [];
         setBoardPackages((prev) => {
           const next = prev.map((pkg) =>
             pkg.id === coreId
@@ -7600,8 +7605,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : pkg
           );
           persistBoardPackages(next);
+          updatedCoreIds = getInstalledCoreIds(next);
           return next;
         });
+        if (!(serialBridge && (await hasNativeElectronCli()))) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              missingCore: s.hardware.missingCore === coreId ? null : s.hardware.missingCore,
+              installedCores: updatedCoreIds.length > 0 ? updatedCoreIds : Array.from(new Set([...s.hardware.installedCores, coreId])),
+            },
+          }));
+        }
         showToast(
           isMs
             ? `Pakej board ${coreId} v${version || boardPackagesRef.current.find((p) => p.id === coreId)?.latestVersion || 'latest'} dipasang.`
@@ -7641,13 +7657,24 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           void refreshHardwareDiagnostics();
         }
+        let updatedCoreIds: string[] = [];
         setBoardPackages((prev) => {
           const next = prev.map((pkg) =>
             pkg.id === coreId ? { ...pkg, installed: false, installedVersion: null } : pkg
           );
           persistBoardPackages(next);
+          updatedCoreIds = getInstalledCoreIds(next);
           return next;
         });
+        if (!(serialBridge && (await hasNativeElectronCli()))) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              installedCores: updatedCoreIds,
+            },
+          }));
+        }
         showToast(isMs ? `Teras ${coreId} dinyahpasang.` : `Removed ${coreId}.`);
       },
 
@@ -8554,6 +8581,46 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         }));
         try {
+          if (!(await hasNativeElectronCli())) {
+            let nextCores: string[] = [];
+            setBoardPackages((prev) => {
+              const exists = prev.some((p) => p.id === coreId);
+              const next = exists
+                ? prev.map((pkg) =>
+                    pkg.id === coreId
+                      ? {
+                          ...pkg,
+                          installed: true,
+                          installedVersion: pkg.installedVersion || pkg.latestVersion,
+                        }
+                      : pkg
+                  )
+                : prev;
+              persistBoardPackages(next);
+              nextCores = getInstalledCoreIds(next);
+              return next;
+            });
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                installingCoreId: null,
+                missingCore: null,
+                installedCores:
+                  nextCores.length > 0
+                    ? nextCores
+                    : Array.from(new Set([...s.hardware.installedCores, coreId])),
+                progress: {
+                  phase: 'DONE',
+                  pct: 100,
+                  message: `Core ${coreId} kini terpasang dalam simulator!`,
+                },
+                logs: [...s.hardware.logs, `Core ${coreId} terpasang dalam mod simulator.`],
+              },
+            }));
+            return;
+          }
           const res = await installBoardCoreViaElectron(coreId);
           if (!res.success) {
             throw new Error(res.stderr || `Gagal memasang core ${coreId}.`);

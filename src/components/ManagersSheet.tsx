@@ -351,15 +351,26 @@ export const ManagersSheet: React.FC = () => {
                       <ChevronDown className="w-4 h-4 shrink-0 text-slate-400" />
                     )}
                   </button>
-                  <button
-                    type="button"
-                    disabled={registryBusy}
-                    onClick={() => void refreshBoardPackageIndex()}
-                    className="min-h-7 py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${registryBusy ? 'animate-spin' : ''}`} />
-                    <span>{isMs ? 'Kemas Kini Indeks' : 'Update Index'}</span>
-                  </button>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {(() => {
+                      const esp32Pkg = boardPackages.find((p) => p.id === 'esp32:esp32');
+                      if (!esp32Pkg?.installed) return null;
+                      return (
+                        <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-600 dark:text-emerald-300 font-mono-code text-[10.5px] font-semibold whitespace-nowrap">
+                          esp32:esp32 v{esp32Pkg.installedVersion || esp32Pkg.latestVersion} ✓
+                        </span>
+                      );
+                    })()}
+                    <button
+                      type="button"
+                      disabled={registryBusy}
+                      onClick={() => void refreshBoardPackageIndex()}
+                      className="min-h-7 py-1 px-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white text-[11px] font-semibold flex items-center gap-1 whitespace-nowrap cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3 h-3 ${registryBusy ? 'animate-spin' : ''}`} />
+                      <span>{isMs ? 'Kemas Kini Indeks' : 'Update Index'}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {showBoardPackages && (
@@ -509,6 +520,9 @@ export const ManagersSheet: React.FC = () => {
                   .map((b) => {
                     const active = b.id === selectedBoard.id;
                     const inspected = inspectBoardId === b.id;
+                    const coreId = b.fqbn.split(':').slice(0, 2).join(':');
+                    const corePkg = boardPackages.find((p) => p.id === coreId);
+                    const coreInstalled = Boolean(corePkg?.installed);
                     return (
                       <div
                         key={b.id}
@@ -519,14 +533,27 @@ export const ManagersSheet: React.FC = () => {
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <div className="font-bold text-sm flex items-center gap-2">
+                          <div className="min-w-0">
+                            <div className="font-bold text-sm flex flex-wrap items-center gap-1.5">
                               <span>{b.name}</span>
                               {active && (
                                 <span className="px-1.5 py-0.5 rounded bg-teal-600 text-white text-[10px]">
                                   {t.boardSelected}
                                 </span>
                               )}
+                              <span
+                                className={`px-1.5 py-0.5 rounded font-mono-code text-[10px] font-semibold ${
+                                  coreInstalled
+                                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-300'
+                                    : 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                                }`}
+                              >
+                                {coreInstalled
+                                  ? `${coreId} ✓`
+                                  : isMs
+                                  ? `${coreId} Belum Dipasang`
+                                  : `${coreId} Not Installed`}
+                              </span>
                             </div>
                             <div className="text-[11px] font-mono-code text-slate-500 mt-0.5">
                               {b.mcu} · {b.fqbn}

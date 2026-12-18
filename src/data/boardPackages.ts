@@ -100,7 +100,7 @@ export const BUILTIN_BOARD_PACKAGES: BoardCorePackage[] = [
     maintainer: 'Espressif Systems',
     family: 'esp32',
     architectures: ['esp32'],
-    installedVersion: '3.0.7',
+    installedVersion: '3.1.1',
     latestVersion: '3.1.1',
     availableVersions: ['3.1.1', '3.0.7', '3.0.5', '2.0.17'],
     indexUrl: ADDITIONAL_BOARD_MANAGER_URLS[0],
@@ -178,6 +178,11 @@ export const BUILTIN_BOARD_PACKAGES: BoardCorePackage[] = [
 
 const PACKAGE_INDEX_STORAGE_KEY = 'arduinosim_board_packages_v1';
 const PACKAGE_INDEX_UPDATED_KEY = 'arduinosim_board_packages_updated_at';
+const ESP32_PREINSTALLED_MIGRATION_KEY = 'arduinosim_esp32_preinstalled_v1';
+
+export function getInstalledCoreIds(packages: BoardCorePackage[]): string[] {
+  return packages.filter((p) => p.installed).map((p) => p.id);
+}
 
 export function resolveBoardCoreId(board: BoardDefinition): string {
   const parts = String(board.fqbn || '').split(':');
@@ -257,6 +262,23 @@ export function loadPersistedBoardPackages(installedCoreIdsFromCli: string[] = [
         installedVersion: isInstalledCli ? pkg.installedVersion || pkg.latestVersion : pkg.installedVersion,
       });
     }
+  }
+
+  // Ensure built-in esp32:esp32 core is pre-installed on existing sessions unless user explicitly removes it afterwards
+  try {
+    const alreadyMigrated = localStorage.getItem(ESP32_PREINSTALLED_MIGRATION_KEY) === '1';
+    const esp32Pkg = byId.get('esp32:esp32');
+    if (esp32Pkg && !alreadyMigrated) {
+      byId.set('esp32:esp32', {
+        ...esp32Pkg,
+        installed: true,
+        installedVersion: esp32Pkg.installedVersion || esp32Pkg.latestVersion || '3.1.1',
+        source: esp32Pkg.source || 'BUILTIN',
+      });
+      localStorage.setItem(ESP32_PREINSTALLED_MIGRATION_KEY, '1');
+    }
+  } catch {
+    // ignore storage errors
   }
 
   return Array.from(byId.values());
