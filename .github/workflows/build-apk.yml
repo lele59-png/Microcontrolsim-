@@ -535,12 +535,15 @@ jobs:
           fi
 
           # Buang fail debug/dokumentasi yang tidak diperlukan oleh compile/upload USB (kekalkan 100% semua 9 board ESP32)
+          # Nota: JANGAN buang esp-x32 / esp-rv32 / xtensa-esp-elf / riscv32-esp-elf kerana itu ialah compiler GCC (terutama dalam esp32:esp32@4.x).
           rm -rf "${ESP_DATA_UNIX}/packages/esp32/tools/openocd-esp32" \
                  "${ESP_DATA_UNIX}/packages/esp32/tools/xtensa-esp-elf-gdb" \
-                 "${ESP_DATA_UNIX}/packages/esp32/tools/riscv32-esp-elf-gdb" \
-                 "${ESP_DATA_UNIX}/packages/esp32/tools/esp-x32" 2>/dev/null || true
+                 "${ESP_DATA_UNIX}/packages/esp32/tools/riscv32-esp-elf-gdb" 2>/dev/null || true
           find "${ESP_DATA_UNIX}/packages/esp32" -type d \( -iname "doc" -o -iname "docs" -o -iname "man" -o -iname "info" -o -iname "examples" -o -iname "test" -o -iname "tests" -o -iname "locale" -o -iname "gdb" \) -exec rm -rf {} + 2>/dev/null || true
           find "${ESP_DATA_UNIX}/packages/esp32" -type f \( -iname "*-gdb.exe" -o -iname "*-gdb-add-index*" -o -iname "*.pdb" \) -delete 2>/dev/null || true
+
+          echo "Folder toolchain ESP32 yang dikekalkan:"
+          ls -1 "${ESP_DATA_UNIX}/packages/esp32/tools" || true
 
           run_esp32_smoke_compile() {
             mkdir -p build/tmp-esp32-smoke/SmokeEsp32
@@ -580,10 +583,10 @@ jobs:
           echo "Saiz awal esp32-toolchain-win64.7z: ${ESP32_7Z_MB} MB"
 
           # Jika >1180 MB (berisiko melepasi had 2 GB NSIS bersama Electron + AVR + Ollama),
-          # buang pustaka cip yang TIDAK wujud dalam katalog 9 board aplikasi (esp32c2/esp32p4/esp32c5/esp32c61) dan uji semula.
+          # buang pustaka cip yang TIDAK wujud dalam katalog 9 board aplikasi (esp32c2/esp32p4/esp32p4_es/esp32c5/esp32c61/esp32s31) dan uji semula.
           if [ "${ESP32_7Z_MB:-0}" -gt 1180 ]; then
-            echo "Arkib ESP32 melebihi 1180 MB — memangkas pustaka cip tidak digunakan (esp32c2/esp32p4/esp32c5/esp32c61)..."
-            for UNUSED in esp32c2 esp32p4 esp32c5 esp32c61; do
+            echo "Arkib ESP32 melebihi 1180 MB — memangkas pustaka cip tidak digunakan..."
+            for UNUSED in esp32c2 esp32c2-libs esp32p4 esp32p4-libs esp32p4_es esp32p4_es-libs esp32c5 esp32c5-libs esp32c61 esp32c61-libs esp32s31 esp32s31-libs; do
               find "${ESP_STAGE_UNIX}/packages/esp32/tools" -maxdepth 4 -type d -iname "$UNUSED" -exec rm -rf {} + 2>/dev/null || true
               find "${ESP_DATA_UNIX}/packages/esp32/tools" -maxdepth 4 -type d -iname "$UNUSED" -exec rm -rf {} + 2>/dev/null || true
             done
@@ -982,8 +985,8 @@ jobs:
           if [ "${ESP32_EMBEDDED:-0}" = "1" ]; then
             echo "Mengesahkan pengekstrakan luar talian core & toolchain esp32:esp32 selepas Setup..."
             find "${VERIFY_ESP_UNIX}/hardware/esp32" -mindepth 2 -maxdepth 2 -name "platform.txt" | grep -q . || { echo "GAGAL: platform.txt ESP32 tidak dipasang secara luar talian oleh Setup."; exit 1; }
-            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -qi "xtensa" || { echo "GAGAL: toolchain xtensa-esp-elf tiada selepas Setup."; exit 1; }
-            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -qi "riscv32" || { echo "GAGAL: toolchain riscv32-esp-elf tiada selepas Setup."; exit 1; }
+            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -Eiq "xtensa|esp-x32" || { echo "GAGAL: toolchain Xtensa ESP32 tiada selepas Setup."; exit 1; }
+            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -Eiq "riscv32|esp-rv32" || { echo "GAGAL: toolchain RISC-V ESP32 tiada selepas Setup."; exit 1; }
             echo "LULUS: Core & toolchain esp32:esp32 dipasang 100% luar talian oleh MicroControlSim-Setup.exe!"
           fi
           rm -rf "$VERIFY_DIR_UNIX" "$VERIFY_ESP_UNIX" || true
