@@ -2757,6 +2757,9 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
     const espMacros: Record<string, string> = {
       ESP32: '1',
       ARDUINO_ARCH_ESP32: '1',
+      ESP_ARDUINO_VERSION_MAJOR: '3',
+      ESP_ARDUINO_VERSION_MINOR: '1',
+      ESP_ARDUINO_VERSION_PATCH: '1',
       SDA: board.i2c.sda,
       SCL: board.i2c.scl,
       MOSI: board.spi.mosi,
@@ -2779,6 +2782,7 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         RGB_BUILTIN: board.ledBuiltin || '48',
         SOC_BLE_SUPPORTED: '1',
         SOC_BT_SUPPORTED: '1',
+        CONFIG_BT_ENABLED: '1',
         SOC_USB_OTG_SUPPORTED: '1',
         ARDUINO_USB_MODE: '1',
         ARDUINO_USB_CDC_ON_BOOT: '1',
@@ -2797,6 +2801,7 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         RGB_BUILTIN: board.ledBuiltin || '8',
         SOC_BLE_SUPPORTED: '1',
         SOC_BT_SUPPORTED: '1',
+        CONFIG_BT_ENABLED: '1',
       });
     } else if (board.id === 'esp32_c6' || board.fqbn.includes('esp32c6')) {
       Object.assign(espMacros, {
@@ -2805,6 +2810,7 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         RGB_BUILTIN: board.ledBuiltin || '8',
         SOC_BLE_SUPPORTED: '1',
         SOC_BT_SUPPORTED: '1',
+        CONFIG_BT_ENABLED: '1',
       });
     } else if (board.id === 'esp32_h2' || board.fqbn.includes('esp32h2')) {
       Object.assign(espMacros, {
@@ -2813,6 +2819,7 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         RGB_BUILTIN: board.ledBuiltin || '8',
         SOC_BLE_SUPPORTED: '1',
         SOC_BT_SUPPORTED: '1',
+        CONFIG_BT_ENABLED: '1',
       });
     } else {
       Object.assign(espMacros, {
@@ -2821,7 +2828,8 @@ function getBoardMacroDefines(board: BoardDefinition): Record<string, string> {
         SOC_BLE_SUPPORTED: btMode !== 'NONE' ? '1' : '0',
         SOC_BT_SUPPORTED: btMode !== 'NONE' ? '1' : '0',
         SOC_BT_CLASSIC_SUPPORTED: btMode === 'CLASSIC_AND_BLE' ? '1' : '0',
-        CONFIG_BT_BLUEDROID_ENABLED: '1',
+        CONFIG_BT_ENABLED: btMode !== 'NONE' ? '1' : '0',
+        CONFIG_BT_BLUEDROID_ENABLED: btMode === 'CLASSIC_AND_BLE' ? '1' : '0',
         ...(board.id === 'esp32_cam' ? { CAMERA_MODEL_AI_THINKER: '1' } : {}),
       });
     }
@@ -3792,6 +3800,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
     for (let li = 0; li < diagLineEntries.length; li++) {
       const raw = diagLineEntries[li].text;
       const lineNum = diagLineEntries[li].lineNum;
+      const isPreprocMessage = !isPy && /^\s*#\s*(error|warning|pragma|line)\b/.test(raw);
       let codeOnly = '';
       let i = 0;
 
@@ -3883,7 +3892,7 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             codeOnly += ' ';
             i++;
           }
-          if (!closed && !isPy && isBranchActive()) {
+          if (!closed && !isPy && !isPreprocMessage && isBranchActive()) {
             const trimmedRaw = raw.replace(/\s+$/, '');
             let fixedQuoteLine = `${trimmedRaw}${q}`;
             if (trimmedRaw.endsWith(');')) {
@@ -3988,6 +3997,9 @@ export function analyzeSymbolAndSyntaxDiagnostics(
             const undefM = trimmedCode.match(/^#\s*undef\s+([A-Za-z_][A-Za-z0-9_]*)/);
             if (undefM) delete diagDefines[undefM[1]];
           }
+        }
+        if (!/^#\s*include\b/.test(rawTrimmed)) {
+          continue;
         }
       }
 

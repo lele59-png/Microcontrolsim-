@@ -442,8 +442,8 @@ export const ManagersSheet: React.FC = () => {
                               <p className="text-[11px] text-slate-500">
                                 {isMs ? pkg.descriptionMs : pkg.descriptionEn}
                               </p>
-                              <div className="text-[10px] font-mono-code text-slate-400 truncate">
-                                {pkg.boards.slice(0, 4).join(', ')}
+                              <div className="text-[10px] font-mono-code text-slate-400">
+                                {pkg.id === 'esp32:esp32' ? pkg.boards.join(', ') : pkg.boards.slice(0, 4).join(', ')}
                               </div>
                             </div>
 
@@ -540,7 +540,7 @@ export const ManagersSheet: React.FC = () => {
                     const active = b.id === selectedBoard.id;
                     const inspected = inspectBoardId === b.id;
                     const coreId = resolveBoardCoreId(b);
-                    const corePkg = boardPackages.find((p) => p.id === coreId);
+                    const corePkg = boardPackages.find((p) => p.id.toLowerCase() === coreId.toLowerCase());
                     const coreInstalled = Boolean(corePkg?.installed);
                     return (
                       <div

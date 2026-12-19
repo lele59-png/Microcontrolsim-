@@ -1404,6 +1404,50 @@ export class ArduinoVM {
     }
 
     const customCls = this.classDefs[baseType] ?? this.classDefs[node.dataType];
+    if (node.isArray) {
+      const fillVal = baseType === 'String' || baseType === 'string' ? '' : 0;
+      const arr: unknown[] = [];
+      if (node.arraySize) {
+        const rawSz = yield* this.evalExpr(node.arraySize, scopes);
+        const sz = Math.max(0, Math.min(8192, Math.trunc(this.asNumber(rawSz))));
+        for (let i = 0; i < sz; i++) {
+          if (customCls) {
+            const inst = this.makeObj(customCls.name, []);
+            for (const f of customCls.fields) {
+              inst.meta[f.name] = f.init ? yield* this.evalExpr(f.init, scopes) : 0;
+            }
+            arr.push(inst);
+          } else {
+            arr.push(fillVal);
+          }
+        }
+      }
+      if (node.arrayElements) {
+        for (let i = 0; i < node.arrayElements.length; i++) {
+          const elemNode = node.arrayElements[i];
+          let val: unknown;
+          if (customCls && elemNode.kind === 'ArrayLiteral') {
+            const inst = this.makeObj(customCls.name, []);
+            for (let fi = 0; fi < customCls.fields.length; fi++) {
+              const f = customCls.fields[fi];
+              if (fi < elemNode.elements.length) {
+                inst.meta[f.name] = yield* this.evalExpr(elemNode.elements[fi], scopes);
+              } else {
+                inst.meta[f.name] = f.init ? yield* this.evalExpr(f.init, scopes) : 0;
+              }
+            }
+            val = inst;
+          } else {
+            val = yield* this.evalExpr(elemNode, scopes);
+          }
+          if (i < arr.length) arr[i] = val;
+          else arr.push(val);
+        }
+      }
+      target.set(node.name, arr);
+      return;
+    }
+
     if (customCls) {
       const inst = this.makeObj(customCls.name, []);
       for (const f of customCls.fields) {
@@ -1438,25 +1482,6 @@ export class ArduinoVM {
       const cols = this.asNumber(evaluatedArgs[1]) > 0 ? Math.trunc(this.asNumber(evaluatedArgs[1])) : 16;
       const rows = this.asNumber(evaluatedArgs[2]) > 0 ? Math.trunc(this.asNumber(evaluatedArgs[2])) : 2;
       target.set(node.name, this.makeObj(baseType, pins, cols, rows));
-      return;
-    }
-
-    if (node.isArray) {
-      const fillVal = baseType === 'String' || baseType === 'string' ? '' : 0;
-      const arr: unknown[] = [];
-      if (node.arraySize) {
-        const rawSz = yield* this.evalExpr(node.arraySize, scopes);
-        const sz = Math.max(0, Math.min(8192, Math.trunc(this.asNumber(rawSz))));
-        for (let i = 0; i < sz; i++) arr.push(fillVal);
-      }
-      if (node.arrayElements) {
-        for (let i = 0; i < node.arrayElements.length; i++) {
-          const val = yield* this.evalExpr(node.arrayElements[i], scopes);
-          if (i < arr.length) arr[i] = val;
-          else arr.push(val);
-        }
-      }
-      target.set(node.name, arr);
       return;
     }
 
@@ -2097,7 +2122,7 @@ export class ArduinoVM {
       }
       if (typeof rawObj === 'string') {
         if (method === 'length' || method === 'size') return rawObj.length;
-        if (method === 'empty') return rawObj.length === 0;
+        if (method === 'empty' || method === 'isEmpty') return rawObj.length === 0;
         if (method === 'toInt') return parseInt(rawObj.trim(), 10) || 0;
         if (method === 'toFloat' || method === 'toDouble') return parseFloat(rawObj.trim()) || 0;
         if (method === 'trim') {
@@ -2583,6 +2608,50 @@ export class ArduinoVM {
         }
         case 'F': {
           return this.asArduinoString(args[0]);
+        }
+        case 'sizeof': {
+          const rawArg = node.args[0];
+          const v = args[0];
+          const estimateSize = (val: unknown): number => {
+            if (Array.isArray(val)) {
+              if (val.length === 0) return 0;
+              return val.length * estimateSize(val[0]);
+            }
+            if (typeof val === 'string') return val.length + 1;
+            if (typeof val === 'boolean') return 1;
+            if (val && typeof val === 'object' && '__isArduinoObj' in (val as Record<string, unknown>)) {
+              const obj = val as ArduinoObjectInstance;
+              const fieldCount = Object.keys(obj.meta).length;
+              return Math.max(1, fieldCount * 4);
+            }
+            return 4;
+          };
+          if (rawArg?.kind === 'Identifier') {
+            const typeSizes: Record<string, number> = {
+              char: 1,
+              bool: 1,
+              byte: 1,
+              uint8_t: 1,
+              int8_t: 1,
+              short: 2,
+              uint16_t: 2,
+              int16_t: 2,
+              int: 4,
+              long: 4,
+              float: 4,
+              uint32_t: 4,
+              int32_t: 4,
+              double: 8,
+              uint64_t: 8,
+              int64_t: 8,
+            };
+            if (Object.prototype.hasOwnProperty.call(typeSizes, rawArg.name)) {
+              return typeSizes[rawArg.name];
+            }
+            const cls = this.classDefs[rawArg.name];
+            if (cls) return Math.max(1, cls.fields.length * 4);
+          }
+          return estimateSize(v);
         }
         case 'pulseIn': {
           const echoPin = this.asPinString(args[0]);

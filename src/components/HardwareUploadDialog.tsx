@@ -127,8 +127,9 @@ export const HardwareUploadDialog: React.FC = () => {
   const isEsp = selectedBoard.family === 'esp32' || selectedBoard.id === 'esp8266';
 
   const requiredCore = resolveBoardCoreId(selectedBoard);
-  const isRequiredCoreInstalled = hw.installedCores.includes(requiredCore);
-  const isEsp32CoreInstalled = hw.installedCores.includes('esp32:esp32');
+  const installedCoreSet = new Set(hw.installedCores.map((c) => c.toLowerCase()));
+  const isRequiredCoreInstalled = installedCoreSet.has(requiredCore.toLowerCase());
+  const isEsp32CoreInstalled = installedCoreSet.has('esp32:esp32');
 
   const coreInstallCmd = `arduino-cli core install ${requiredCore}`;
 

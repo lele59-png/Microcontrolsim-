@@ -35,6 +35,7 @@ import {
   persistBoardPackages,
   refreshOnlineBoardPackageIndex,
   resolveBoardCoreId,
+  setEsp32UserRemovedFlag,
 } from '../data/boardPackages';
 import {
   ANDROID_LIBRARIES_PATH,
@@ -1512,18 +1513,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     if (state.hardware.installedCores.length === 0) return;
+    const cliReady = Boolean(state.hardware.cliAvailable);
     setBoardPackages((prev) => {
-      const cliSet = new Set(state.hardware.installedCores.map((c) => c.toLowerCase()));
+      const coreSet = new Set(state.hardware.installedCores.map((c) => c.toLowerCase()));
       let changed = false;
       const next = prev.map((pkg) => {
-        const isCli = cliSet.has(pkg.id.toLowerCase());
-        if (isCli && (!pkg.installed || pkg.source !== 'CLI')) {
+        const isListed = coreSet.has(pkg.id.toLowerCase());
+        if (isListed && (!pkg.installed || (cliReady && pkg.source !== 'CLI'))) {
           changed = true;
           return {
             ...pkg,
             installed: true,
             installedVersion: pkg.installedVersion || pkg.latestVersion,
-            source: 'CLI' as const,
+            source: cliReady ? ('CLI' as const) : pkg.source || ('BUILTIN' as const),
           };
         }
         return pkg;
@@ -1531,7 +1533,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (changed) persistBoardPackages(next);
       return changed ? next : prev;
     });
-  }, [state.hardware.installedCores]);
+  }, [state.hardware.installedCores, state.hardware.cliAvailable]);
 
   const refreshOllamaStatus = useCallback(async (): Promise<OllamaStatus | null> => {
     const bridge = getElectronOllama();
@@ -3745,10 +3747,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (diag?.detectedBoards) {
       setCliDetectedBoards(diag.detectedBoards);
     }
+    const builtinInstalled = getInstalledCoreIds(boardPackagesRef.current);
     const resolvedInstalledCores =
       diag?.cliAvailable && diag.installedCores
-        ? diag.installedCores
-        : getInstalledCoreIds(boardPackagesRef.current);
+        ? Array.from(new Set([...builtinInstalled, ...diag.installedCores]))
+        : builtinInstalled;
     setState((s) => ({
       ...s,
       hardware: {
@@ -3802,6 +3805,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCliDetectedBoards(diag.detectedBoards);
       }
       const cores = diag?.installedCores ?? [];
+      const builtinInstalled = getInstalledCoreIds(boardPackagesRef.current);
+      const resolvedCores =
+        diag?.cliAvailable && diag.installedCores
+          ? Array.from(new Set([...builtinInstalled, ...cores]))
+          : builtinInstalled;
       setState((s) => ({
         ...s,
         hardware: {
@@ -3809,7 +3817,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           cliAvailable: diag ? diag.cliAvailable : false,
           cliPath: diag?.cliPath ?? null,
           missingDriverHints: diag?.missingDriverDevices ?? [],
-          installedCores: cores,
+          installedCores: resolvedCores,
         },
       }));
       if (diag?.cliAvailable && !cores.includes('esp32:esp32') && !autoEnsuredEsp32Ref.current) {
@@ -3858,8 +3866,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               installingCoreId: null,
               installedCores:
                 res.installedCores && res.installedCores.length > 0
-                  ? res.installedCores
-                  : s.hardware.installedCores,
+                  ? Array.from(new Set([...getInstalledCoreIds(boardPackagesRef.current), ...res.installedCores]))
+                  : Array.from(new Set([...getInstalledCoreIds(boardPackagesRef.current), ...s.hardware.installedCores])),
               progress: {
                 phase: 'ERROR',
                 pct: 0,
@@ -7592,6 +7600,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           void refreshHardwareDiagnostics();
         }
+        if (coreId.toLowerCase() === 'esp32:esp32') {
+          setEsp32UserRemovedFlag(false);
+        }
         let updatedCoreIds: string[] = [];
         setBoardPackages((prev) => {
           const next = prev.map((pkg) =>
@@ -7656,6 +7667,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             return;
           }
           void refreshHardwareDiagnostics();
+        }
+        if (coreId.toLowerCase() === 'esp32:esp32') {
+          setEsp32UserRemovedFlag(true);
         }
         let updatedCoreIds: string[] = [];
         setBoardPackages((prev) => {
@@ -8709,6 +8723,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 res.installedCores && res.installedCores.length > 0
                   ? res.installedCores
                   : Array.from(new Set([...currentCores, 'esp32:esp32']));
+              setEsp32UserRemovedFlag(false);
               coreMsg = 'Core esp32:esp32 berjaya dipasang!';
             }
           } else {

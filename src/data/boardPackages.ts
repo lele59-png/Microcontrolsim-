@@ -186,9 +186,77 @@ export const BUILTIN_BOARD_PACKAGES: BoardCorePackage[] = [
   },
 ];
 
+export const ESP32_CORE_ID = 'esp32:esp32';
 const PACKAGE_INDEX_STORAGE_KEY = 'arduinosim_board_packages_v1';
 const PACKAGE_INDEX_UPDATED_KEY = 'arduinosim_board_packages_updated_at';
-const ESP32_PREINSTALLED_MIGRATION_KEY = 'arduinosim_esp32_preinstalled_v2';
+const ESP32_PREINSTALLED_MIGRATION_KEY = 'arduinosim_esp32_preinstalled_v3';
+const ESP32_USER_REMOVED_KEY = 'arduinosim_esp32_user_removed';
+
+export function setEsp32UserRemovedFlag(removed: boolean): void {
+  try {
+    if (removed) {
+      localStorage.setItem(ESP32_USER_REMOVED_KEY, '1');
+    } else {
+      localStorage.removeItem(ESP32_USER_REMOVED_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function isEsp32CoreUserRemoved(): boolean {
+  try {
+    return localStorage.getItem(ESP32_USER_REMOVED_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function ensureEsp32CorePreinstalled(
+  packages: BoardCorePackage[],
+  options?: { forceInstall?: boolean }
+): BoardCorePackage[] {
+  const builtinEsp32 = BUILTIN_BOARD_PACKAGES.find((p) => p.id === ESP32_CORE_ID);
+  if (!builtinEsp32) return packages;
+  const userRemoved = !options?.forceInstall && isEsp32CoreUserRemoved();
+  const hasEsp32 = packages.some((p) => p.id.toLowerCase() === ESP32_CORE_ID);
+  const mergeBoards = (existing: string[] = []): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const name of [...builtinEsp32.boards, ...existing]) {
+      const key = name.trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(name);
+    }
+    return out;
+  };
+  if (!hasEsp32) {
+    return [
+      ...packages,
+      {
+        ...builtinEsp32,
+        installed: !userRemoved,
+        installedVersion: userRemoved ? null : builtinEsp32.installedVersion || builtinEsp32.latestVersion || '3.1.1',
+      },
+    ];
+  }
+  return packages.map((pkg) => {
+    if (pkg.id.toLowerCase() !== ESP32_CORE_ID) return pkg;
+    const shouldInstall = userRemoved ? pkg.installed : true;
+    return {
+      ...pkg,
+      boards: mergeBoards(pkg.boards),
+      installed: shouldInstall,
+      installedVersion: shouldInstall
+        ? pkg.installedVersion || pkg.latestVersion || builtinEsp32.latestVersion || '3.1.1'
+        : pkg.installedVersion,
+      source: pkg.source || 'BUILTIN',
+      descriptionMs: builtinEsp32.descriptionMs,
+      descriptionEn: builtinEsp32.descriptionEn,
+    };
+  });
+}
 
 export function getInstalledCoreIds(packages: BoardCorePackage[]): string[] {
   return packages.filter((p) => p.installed).map((p) => p.id);
@@ -280,27 +348,28 @@ export function loadPersistedBoardPackages(installedCoreIdsFromCli: string[] = [
     }
   }
 
-  // Ensure built-in esp32:esp32 core (covering all ESP32 variants) is pre-installed and synced
+  // Ensure built-in esp32:esp32 core (covering all 9 ESP32 variants) is pre-installed and synced
+  let result = Array.from(byId.values());
   try {
     const alreadyMigrated = localStorage.getItem(ESP32_PREINSTALLED_MIGRATION_KEY) === '1';
-    const esp32Pkg = byId.get('esp32:esp32');
-    const builtinEsp32 = BUILTIN_BOARD_PACKAGES.find((p) => p.id === 'esp32:esp32');
-    if (esp32Pkg && !alreadyMigrated) {
-      byId.set('esp32:esp32', {
-        ...esp32Pkg,
-        boards: builtinEsp32?.boards ?? esp32Pkg.boards,
-        installed: true,
-        installedVersion: esp32Pkg.installedVersion || esp32Pkg.latestVersion || '3.1.1',
-        source: esp32Pkg.source || 'BUILTIN',
-      });
+    if (!alreadyMigrated) {
+      localStorage.removeItem(ESP32_USER_REMOVED_KEY);
+      result = ensureEsp32CorePreinstalled(result, { forceInstall: true });
       localStorage.setItem(ESP32_PREINSTALLED_MIGRATION_KEY, '1');
-      persistBoardPackages(Array.from(byId.values()));
+      persistBoardPackages(result);
+    } else {
+      const before = JSON.stringify(result.find((p) => p.id.toLowerCase() === ESP32_CORE_ID));
+      result = ensureEsp32CorePreinstalled(result);
+      const after = JSON.stringify(result.find((p) => p.id.toLowerCase() === ESP32_CORE_ID));
+      if (before !== after) {
+        persistBoardPackages(result);
+      }
     }
   } catch {
-    // ignore storage errors
+    result = ensureEsp32CorePreinstalled(result, { forceInstall: true });
   }
 
-  return Array.from(byId.values());
+  return result;
 }
 
 export function persistBoardPackages(packages: BoardCorePackage[]): void {
@@ -461,7 +530,7 @@ export async function refreshOnlineBoardPackageIndex(
     })
   );
 
-  const merged = Array.from(byId.values());
+  const merged = ensureEsp32CorePreinstalled(Array.from(byId.values()));
   persistBoardPackages(merged);
   try {
     localStorage.setItem(PACKAGE_INDEX_UPDATED_KEY, String(Date.now()));
