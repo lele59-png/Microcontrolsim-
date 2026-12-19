@@ -676,6 +676,28 @@ export function diagnoseBuildOrUploadFailure(
     };
   }
 
+  if (
+    /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|download failed|connection refused|connection reset|i\/o timeout/i.test(
+      msg
+    )
+  ) {
+    const coreHint =
+      coreMatch?.[1] ||
+      (context?.fqbn ? context.fqbn.split(':').slice(0, 2).join(':') : 'esp32:esp32');
+    return {
+      code: 'NETWORK_OFFLINE',
+      stage,
+      titleMs: `Tiada Sambungan Internet / DNS Gagal (${coreHint})`,
+      titleEn: `No Internet / DNS Lookup Failed (${coreHint})`,
+      rootCauseMs: `Simulator luar talian tetap sedia untuk semua 9 jenis board ESP32, tetapi muat naik USB fizikal memerlukan muat turun toolchain ${coreHint} sekali sahaja melalui internet. Sambung internet / tukar DNS (8.8.8.8 atau 1.1.1.1), atau pasang ${coreHint} melalui Arduino IDE supaya folder %LOCALAPPDATA%\\Arduino15 dipautkan secara automatik.`,
+      rootCauseEn: `The offline simulator is ready for all 9 ESP32 boards, but physical USB upload requires downloading the ${coreHint} toolchain once over the internet. Reconnect to the internet / switch DNS (8.8.8.8 or 1.1.1.1), or install ${coreHint} in Arduino IDE so %LOCALAPPDATA%\\Arduino15 is linked automatically.`,
+      recoveryAction: 'USER_CHECK',
+      recoveryLabelMs: 'Semak Internet / Pasang melalui Arduino IDE',
+      recoveryLabelEn: 'Check Internet / Install via Arduino IDE',
+      missingCore: coreHint,
+    };
+  }
+
   const hdrMatch = msg.match(/fatal error:\s*([^:\n]+\.(?:h|hpp)):/i) || msg.match(/Header ['"]([^'"]+)['"]/i);
   if (hdrMatch) {
     if (/^arch\//i.test(hdrMatch[1])) {

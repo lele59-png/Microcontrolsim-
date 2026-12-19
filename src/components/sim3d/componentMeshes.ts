@@ -3013,6 +3013,67 @@ export function buildComponent3D(
       break;
     }
 
+    case 'adjustable_psu': {
+      addComponentLeads(group, def, 0.30, 0.036, pinSink, {
+        exitScaleX: 1,
+        headerCarrier: true,
+        pcbEdgeZ: d3 * 0.36,
+      });
+      const body = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.94, 0.92, d3 * 0.82, 3, 0.05),
+        new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          roughness: 0.45,
+          metalness: 0.35,
+        })
+      );
+      body.position.y = 0.72;
+      const screen = new THREE.Mesh(
+        new RoundedBoxGeometry(w3 * 0.56, 0.34, 0.08, 2, 0.02),
+        new THREE.MeshStandardMaterial({
+          color: 0x020617,
+          emissive: new THREE.Color(0x0ea5e9),
+          emissiveIntensity: 0.55,
+          roughness: 0.2,
+        })
+      );
+      screen.position.set(-w3 * 0.12, 0.86, d3 * 0.40);
+      const knob = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.32, 0.34, 0.30, 20),
+        new THREE.MeshStandardMaterial({
+          color: 0x64748b,
+          roughness: 0.35,
+          metalness: 0.6,
+        })
+      );
+      knob.rotation.x = Math.PI / 2;
+      knob.position.set(w3 * 0.30, 0.84, d3 * 0.42);
+      const postPos = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.16, 0.28, 14),
+        new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 })
+      );
+      postPos.rotation.x = Math.PI / 2;
+      postPos.position.set(-w3 * 0.20, 0.44, d3 * 0.42);
+      const postNeg = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.16, 0.16, 0.28, 14),
+        blackPlasticMat
+      );
+      postNeg.rotation.x = Math.PI / 2;
+      postNeg.position.set(w3 * 0.20, 0.44, d3 * 0.42);
+      const statusLed = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.10, 0.08),
+        new THREE.MeshStandardMaterial({
+          color: 0x22c55e,
+          emissive: new THREE.Color(0x22c55e),
+          emissiveIntensity: 1.4,
+        })
+      );
+      statusLed.position.set(w3 * 0.32, 0.48, d3 * 0.40);
+      group.add(body, screen, knob, postPos, postNeg, statusLed);
+      tagInteractive(group, 'select');
+      break;
+    }
+
     case 'mic_sound': {
       addComponentLeads(group, def, 0.32, 0.032, pinSink, {
         exitScaleX: 1,

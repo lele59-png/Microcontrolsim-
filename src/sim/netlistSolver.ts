@@ -312,6 +312,21 @@ export function solveCircuitNetlist(
               drive.strongVoltages.push(0);
               drive.hasGnd = true;
             }
+          } else if (def.model === 'adjustable_psu') {
+            const enabled = (comp.params.enabled ?? def.params.enabled ?? true) !== false;
+            const rawV = Number(comp.params.voltage ?? def.params.voltage ?? 5.0);
+            const vSet = Math.max(0, Math.min(24, Number.isFinite(rawV) ? rawV : 5.0));
+            if (pinName === 'V+') {
+              if (enabled && vSet > 0) {
+                drive.strongVoltages.push(vSet);
+                drive.hasVcc = true;
+              } else {
+                drive.strongVoltages.push(0);
+              }
+            } else if (pinName === 'GND') {
+              drive.strongVoltages.push(0);
+              drive.hasGnd = true;
+            }
           }
         }
       }
@@ -390,6 +405,22 @@ export function solveCircuitNetlist(
       if (nG) {
         rawVoltage.set(nG, 0);
         rawGnd.set(nG, true);
+      }
+    } else if (def.model === 'adjustable_psu') {
+      const enabled = (comp.params.enabled ?? def.params.enabled ?? true) !== false;
+      const rawV = Number(comp.params.voltage ?? def.params.voltage ?? 5.0);
+      const vSet = Math.max(0, Math.min(24, Number.isFinite(rawV) ? rawV : 5.0));
+      const nPos = refToRawNet.get(`${comp.instanceId}:V+`);
+      const nNeg = refToRawNet.get(`${comp.instanceId}:GND`);
+      if (nNeg) {
+        rawVoltage.set(nNeg, 0);
+        rawGnd.set(nNeg, true);
+      }
+      if (nPos && !rawGnd.get(nPos)) {
+        rawVoltage.set(nPos, enabled ? vSet : 0);
+        if (enabled && vSet > 0) {
+          rawVcc.set(nPos, true);
+        }
       }
     } else if (def.model === 'potentiometer') {
       const vccNet = refToRawNet.get(`${comp.instanceId}:VCC`);

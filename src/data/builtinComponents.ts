@@ -562,6 +562,22 @@ export const BUILTIN_COMPONENTS: ComponentDefinition[] = [
     params: { railVoltage: 5.0 },
   },
   {
+    id: 'power_bench_adj',
+    name: 'Adjustable DC Power Supply',
+    nameMs: 'Bekalan Kuasa DC Boleh Laras',
+    category: 'power',
+    model: 'adjustable_psu',
+    width: 112,
+    height: 76,
+    dimensionsMm: { length: 68.0, width: 42.0, height: 24.0 },
+    accuracy: 'approximate',
+    pins: [
+      { name: 'V+', x: 34, y: 72, type: 'POWER', functions: ['Adjustable +V Output (1.2–24V)'] },
+      { name: 'GND', x: 78, y: 72, type: 'GROUND', functions: ['Isolated GND (-V)'] },
+    ],
+    params: { voltage: 5.0, maxCurrentA: 2.0, enabled: true },
+  },
+  {
     id: 'bt_hc05',
     name: 'HC-05 Bluetooth Module',
     nameMs: 'Modul Bluetooth HC-05',

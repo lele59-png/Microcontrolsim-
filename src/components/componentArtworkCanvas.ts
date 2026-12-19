@@ -1850,6 +1850,100 @@ function drawComponentBody(
     ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
     ctx.textAlign = 'center';
     ctx.fillText('MB102 5V/3.3', w / 2 + 8, 38);
+  } else if (model === 'adjustable_psu') {
+    const enabled = (comp.params.enabled ?? def.params.enabled ?? true) !== false;
+    const rawV = Number(comp.params.voltage ?? def.params.voltage ?? 5.0);
+    const vSet = Math.max(0, Math.min(24, Number.isFinite(rawV) ? rawV : 5.0));
+    const maxCurrentA = Math.max(
+      0.1,
+      Math.min(10, Number(comp.params.maxCurrentA ?? def.params.maxCurrentA ?? 2.0))
+    );
+    const curA = enabled ? (comp.runtimeState.currentMa ?? 0) / 1000 : 0;
+
+    drawBottomLeads(h - 10, 2.5);
+    // Dark brushed benchtop housing
+    ctx.fillStyle = '#1e293b';
+    roundRect(ctx, 2, 2, w - 4, h - 14, 6);
+    ctx.fill();
+    ctx.strokeStyle = '#475569';
+    ctx.lineWidth = 1.4;
+    roundRect(ctx, 2, 2, w - 4, h - 14, 6);
+    ctx.stroke();
+
+    // Recessed OLED readout window
+    ctx.fillStyle = '#020617';
+    roundRect(ctx, 8, 9, w - 44, 31, 3);
+    ctx.fill();
+    ctx.strokeStyle = enabled ? '#0ea5e9' : '#334155';
+    ctx.lineWidth = 1;
+    roundRect(ctx, 8, 9, w - 44, 31, 3);
+    ctx.stroke();
+
+    // Live Voltage & Current readout
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = enabled ? '#34d399' : '#f87171';
+    ctx.font = 'bold 12px "JetBrains Mono", monospace';
+    ctx.fillText(enabled ? `${vSet.toFixed(1)}V` : 'OFF', 13, 21);
+
+    ctx.fillStyle = enabled ? '#38bdf8' : '#64748b';
+    ctx.font = 'bold 7.5px "JetBrains Mono", monospace';
+    ctx.fillText(`${curA.toFixed(2)}A / ${maxCurrentA.toFixed(1)}A`, 13, 33);
+
+    // Rotary voltage adjustment dial on right
+    const knobX = w - 20;
+    const knobY = 23;
+    ctx.fillStyle = '#334155';
+    ctx.beginPath();
+    ctx.arc(knobX, knobY, 10.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#94a3b8';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+    const angle = (-135 + (vSet / 24) * 270) * (Math.PI / 180);
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(knobX, knobY);
+    ctx.lineTo(knobX + Math.cos(angle) * 8, knobY + Math.sin(angle) * 8);
+    ctx.stroke();
+
+    // Power LED
+    ctx.fillStyle = enabled ? '#22c55e' : '#475569';
+    ctx.beginPath();
+    ctx.arc(w - 20, 44, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Banana binding posts (+ red / - black)
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath();
+    ctx.arc(34, 52, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#090d16';
+    ctx.beginPath();
+    ctx.arc(34, 52, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc(78, 52, 5.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#64748b';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = '#020617';
+    ctx.beginPath();
+    ctx.arc(78, 52, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.font = 'bold 6.5px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText('V+', 22, 52);
+    ctx.fillText('GND', 92, 52);
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = 'bold 6px "JetBrains Mono", monospace';
+    ctx.fillText('ADJ DC', 56, 48);
   } else if (model === 'bluetooth_hc05') {
     drawBottomLeads(h - 10, 2.2);
     ctx.fillStyle = '#1d4ed8';

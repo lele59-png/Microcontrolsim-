@@ -569,6 +569,36 @@ function evaluateComponentCore(
         currentMa: 12,
       };
 
+    case 'adjustable_psu': {
+      const enabled = (comp.params.enabled ?? def.params.enabled ?? true) !== false;
+      const rawV = Number(comp.params.voltage ?? def.params.voltage ?? 5.0);
+      const vSet = Math.max(0, Math.min(24, Number.isFinite(rawV) ? rawV : 5.0));
+      const maxCurrentA = Math.max(
+        0.1,
+        Math.min(10, Number(comp.params.maxCurrentA ?? def.params.maxCurrentA ?? 2.0))
+      );
+      const vPos = nl.getPinVoltage(comp.instanceId, 'V+');
+      const vNeg = nl.getPinVoltage(comp.instanceId, 'GND');
+      const netPos = nl.refToNetId[`${comp.instanceId}:V+`];
+      const shorted = Boolean(netPos && nl.nets[netPos]?.shortCircuit);
+      const connected = vPos !== null && vNeg !== null;
+      const estMa = !enabled
+        ? 0
+        : shorted
+        ? Math.round(maxCurrentA * 1000)
+        : connected
+        ? Math.min(
+            Math.round(maxCurrentA * 1000),
+            Math.max(4, Math.round((ctx.totalLoadMa ?? 0) * 0.85))
+          )
+        : 0;
+      return {
+        ...prev,
+        voltageDrop: enabled ? round2(shorted ? 0 : vSet) : 0,
+        currentMa: estMa,
+      };
+    }
+
     case 'gsm_sim800l': {
       const vcc = nl.getPinVoltage(comp.instanceId, 'VCC');
       const gnd = nl.getPinVoltage(comp.instanceId, 'GND');

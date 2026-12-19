@@ -448,23 +448,52 @@ function getManagedArduinoDownloadsDir() {
   return dir;
 }
 
-function getSystemArduino15Dir() {
+function getSystemArduino15Candidates() {
   if (process.platform === 'win32') {
-    return path.join(process.env.LOCALAPPDATA || '', 'Arduino15');
+    const raw = [
+      process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Arduino15') : '',
+      process.env.USERPROFILE ? path.join(process.env.USERPROFILE, 'AppData', 'Local', 'Arduino15') : '',
+      process.env.APPDATA ? path.resolve(process.env.APPDATA, '..', 'Local', 'Arduino15') : '',
+    ].filter(Boolean);
+    return Array.from(new Set(raw.map((p) => path.resolve(p))));
   }
   if (process.platform === 'darwin') {
-    return path.join(os.homedir(), 'Library', 'Arduino15');
+    return [path.join(os.homedir(), 'Library', 'Arduino15')];
   }
-  return path.join(os.homedir(), '.arduino15');
+  return [path.join(os.homedir(), '.arduino15')];
+}
+
+function getSystemArduino15Dir() {
+  const candidates = getSystemArduino15Candidates();
+  for (const dir of candidates) {
+    if (hasCoreInDataDir(dir, 'esp32', 'esp32') || hasCoreInDataDir(dir, 'arduino', 'avr')) {
+      return dir;
+    }
+  }
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return candidates[0] || '';
 }
 
 function hasCoreInDataDir(dataDir, vendor, arch) {
   if (!dataDir) return false;
   try {
-    return fs.existsSync(path.join(dataDir, 'packages', vendor, 'hardware', arch));
+    const archDir = path.join(dataDir, 'packages', vendor, 'hardware', arch);
+    if (!fs.existsSync(archDir)) return false;
+    const versions = fs
+      .readdirSync(archDir, { withFileTypes: true })
+      .filter((ent) => ent.isDirectory() || ent.isSymbolicLink());
+    return versions.length > 0;
   } catch {
     return false;
   }
+}
+
+function isNetworkOrDnsError(text) {
+  return /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|connection refused|connection reset|i\/o timeout/i.test(
+    String(text || '')
+  );
 }
 
 function isDirWritable(dirPath) {
@@ -721,11 +750,41 @@ function linkOrCopyCoreVendorDir(srcVendorDir, dstVendorDir) {
   try {
     if (!fs.existsSync(srcVendorDir)) return false;
     fs.mkdirSync(path.dirname(dstVendorDir), { recursive: true });
-    if (fs.existsSync(dstVendorDir)) {
-      // Skip if hardware versions already exist in destination
-      const hwDir = path.join(dstVendorDir, 'hardware');
-      if (fs.existsSync(hwDir) && fs.readdirSync(hwDir).length > 0) return true;
-      fs.rmSync(dstVendorDir, { recursive: true, force: true });
+    let dstExists = false;
+    try {
+      fs.lstatSync(dstVendorDir);
+      dstExists = true;
+    } catch {
+      dstExists = false;
+    }
+    if (dstExists) {
+      // Skip if hardware versions already exist and link is valid
+      try {
+        const hwDir = path.join(dstVendorDir, 'hardware');
+        if (fs.existsSync(hwDir)) {
+          const arches = fs.readdirSync(hwDir, { withFileTypes: true }).filter((e) => e.isDirectory() || e.isSymbolicLink());
+          const hasAnyVer = arches.some((arch) => {
+            try {
+              const p = path.join(hwDir, arch.name);
+              return fs.readdirSync(p, { withFileTypes: true }).some((v) => v.isDirectory() || v.isSymbolicLink());
+            } catch {
+              return false;
+            }
+          });
+          if (hasAnyVer) return true;
+        }
+      } catch {
+        // dangling symlink or unreadable folder — recreate below
+      }
+      try {
+        fs.rmSync(dstVendorDir, { recursive: true, force: true });
+      } catch {
+        try {
+          fs.unlinkSync(dstVendorDir);
+        } catch {
+          // ignore
+        }
+      }
     }
     if (process.platform === 'win32') {
       try {
@@ -744,25 +803,30 @@ function linkOrCopyCoreVendorDir(srcVendorDir, dstVendorDir) {
 
 function syncSystemArduino15Esp32ToManaged(managedDir) {
   try {
-    const systemDir = getSystemArduino15Dir();
-    if (!systemDir || path.resolve(systemDir) === path.resolve(managedDir)) return false;
-    if (!hasCoreInDataDir(systemDir, 'esp32', 'esp32')) return false;
-    fs.mkdirSync(managedDir, { recursive: true });
-    const srcEsp32 = path.join(systemDir, 'packages', 'esp32');
-    const dstEsp32 = path.join(managedDir, 'packages', 'esp32');
-    const linked = linkOrCopyCoreVendorDir(srcEsp32, dstEsp32);
-    // Also copy esp32 index & builtin tools if missing in managed
-    const esp32Idx = path.join(systemDir, 'package_esp32_index.json');
-    const dstIdx = path.join(managedDir, 'package_esp32_index.json');
-    if (fs.existsSync(esp32Idx) && !fs.existsSync(dstIdx)) {
-      fs.copyFileSync(esp32Idx, dstIdx);
+    const candidates = getSystemArduino15Candidates();
+    for (const systemDir of candidates) {
+      if (!systemDir || path.resolve(systemDir) === path.resolve(managedDir)) continue;
+      if (!hasCoreInDataDir(systemDir, 'esp32', 'esp32')) continue;
+      fs.mkdirSync(managedDir, { recursive: true });
+      const srcEsp32 = path.join(systemDir, 'packages', 'esp32');
+      const dstEsp32 = path.join(managedDir, 'packages', 'esp32');
+      const linked = linkOrCopyCoreVendorDir(srcEsp32, dstEsp32);
+      // Also copy esp32 index & builtin tools if missing in managed
+      const esp32Idx = path.join(systemDir, 'package_esp32_index.json');
+      const dstIdx = path.join(managedDir, 'package_esp32_index.json');
+      if (fs.existsSync(esp32Idx) && !fs.existsSync(dstIdx)) {
+        fs.copyFileSync(esp32Idx, dstIdx);
+      }
+      const srcBuiltin = path.join(systemDir, 'packages', 'builtin');
+      const dstBuiltin = path.join(managedDir, 'packages', 'builtin');
+      if (fs.existsSync(srcBuiltin) && !fs.existsSync(dstBuiltin)) {
+        linkOrCopyCoreVendorDir(srcBuiltin, dstBuiltin);
+      }
+      if (linked && hasCoreInDataDir(managedDir, 'esp32', 'esp32')) {
+        return true;
+      }
     }
-    const srcBuiltin = path.join(systemDir, 'packages', 'builtin');
-    const dstBuiltin = path.join(managedDir, 'packages', 'builtin');
-    if (fs.existsSync(srcBuiltin) && !fs.existsSync(dstBuiltin)) {
-      linkOrCopyCoreVendorDir(srcBuiltin, dstBuiltin);
-    }
-    return linked && hasCoreInDataDir(managedDir, 'esp32', 'esp32');
+    return false;
   } catch {
     return false;
   }
@@ -1649,6 +1713,13 @@ function formatReadableArduinoCliStderr(rawStderr, { fqbn, port, missingCore } =
   ) {
     translatedNotices.push(
       '[Fail Utama Sketch Hilang / Nama Tidak Sepadan] Fail utama (.ino) tidak ditemui atau namanya tidak sepadan dengan folder sketch.\nCadangan: Pastikan tab pertama bernama sama dengan nama folder projek dan berakhir dengan ".ino".'
+    );
+  }
+
+  if (isNetworkOrDnsError(joined)) {
+    const coreHint = missingCore || (fqbn ? fqbn.split(':').slice(0, 2).join(':') : 'esp32:esp32');
+    translatedNotices.push(
+      `[Tiada Sambungan Internet / Ralat DNS] Gagal mencapai pelayan muat turun untuk "${coreHint}".\nCadangan: Simulator luar talian tetap sedia untuk semua 9 jenis board ESP32. Untuk muat naik USB fizikal, semak sambungan internet / DNS (8.8.8.8 atau 1.1.1.1), atau pasang ${coreHint} melalui Arduino IDE supaya %LOCALAPPDATA%\\Arduino15 dipautkan automatik.`
     );
   }
 
@@ -2763,10 +2834,25 @@ function registerIpcHandlers() {
     };
 
     const installTask = (async () => {
+      const baseCore = cleanCore.split('@')[0];
       const coreUrls = getAdditionalBoardUrlsForCore(cleanCore);
       const dataDir = await resolveArduinoCliDataDir({ requireWrite: true, onProgress: broadcastProgress });
       const env = await buildArduinoCliEnv(dataDir, { includeAllBoardUrls: false, coreUrls });
       const urlArgs = coreUrls ? ['--additional-urls', coreUrls] : [];
+
+      // Check again if user installed esp32:esp32 via Arduino IDE after app startup
+      if (baseCore.toLowerCase() === 'esp32:esp32' && syncSystemArduino15Esp32ToManaged(dataDir)) {
+        const syncedCores = await listInstalledArduinoCores(bin);
+        if (syncedCores.some((c) => c.toLowerCase() === 'esp32:esp32')) {
+          broadcastProgress('Core esp32:esp32 ditemui di Arduino IDE (%LOCALAPPDATA%\\Arduino15) dan telah dipautkan!');
+          return {
+            success: true,
+            stdout: 'Core esp32:esp32 dipautkan dari Arduino IDE.',
+            stderr: '',
+            installedCores: syncedCores,
+          };
+        }
+      }
 
       // Bersihkan folder tmp ekstraksi separuh yang mungkin rosak daripada cubaan terdahulu
       try {
@@ -2785,7 +2871,28 @@ function registerIpcHandlers() {
         { timeout: 240000, env },
         broadcastProgress
       );
-      if (!idxRes.ok) {
+      const idxErrText = `${idxRes.stderr || ''}\n${idxRes.stdout || ''}`;
+      if (!idxRes.ok && isNetworkOrDnsError(idxErrText)) {
+        const espIdxExists =
+          baseCore.toLowerCase() === 'esp32:esp32' &&
+          fs.existsSync(path.join(dataDir, 'package_esp32_index.json'));
+        if (!espIdxExists) {
+          const installedCores = await listInstalledArduinoCores(bin);
+          const friendlyMsg =
+            `Tiada sambungan internet / DNS gagal semasa memasang ${cleanCore} (lookup github.com / espressif.github.io gagal).\n` +
+            `Simulator luar talian tetap berfungsi untuk semua 9 jenis board ESP32. Untuk muat naik USB fizikal:\n` +
+            `1) Sambungkan internet / cuba DNS 8.8.8.8 atau 1.1.1.1 dan tekan Pasang Core semula.\n` +
+            `2) Atau pasang ${cleanCore} dalam Arduino IDE supaya folder %LOCALAPPDATA%\\Arduino15\\packages\\esp32 dipautkan secara automatik.`;
+          broadcastProgress(friendlyMsg.split('\n')[0]);
+          return {
+            success: false,
+            stdout: idxRes.stdout,
+            stderr: `${friendlyMsg}\n\nButiran teknikal: ${idxErrText.trim()}`,
+            installedCores,
+            networkError: true,
+          };
+        }
+      } else if (!idxRes.ok) {
         broadcastProgress(`Cuba semula mengemas kini indeks board (${cleanCore})...`);
         await runSpawnStream(bin, ['core', 'update-index', ...urlArgs], { timeout: 240000, env }, broadcastProgress);
       }
@@ -2797,6 +2904,7 @@ function registerIpcHandlers() {
         { timeout: 1200000, env },
         broadcastProgress
       );
+      const firstInstallErr = `${res.stderr || ''}\n${res.stdout || ''}`;
       if (!res.ok) {
         try {
           const tmpRoot = path.join(dataDir, 'tmp');
@@ -2805,6 +2913,22 @@ function registerIpcHandlers() {
           }
         } catch {
           // ignore
+        }
+        if (isNetworkOrDnsError(firstInstallErr)) {
+          const installedCores = await listInstalledArduinoCores(bin);
+          const friendlyMsg =
+            `Muat turun core ${cleanCore} gagal kerana tiada sambungan internet atau DNS gagal (lookup github.com: no such host).\n` +
+            `Simulator luar talian tetap berfungsi untuk semua 9 jenis board ESP32. Untuk muat naik USB fizikal:\n` +
+            `1) Sambungkan internet / tukar DNS ke 8.8.8.8 atau 1.1.1.1, kemudian cuba semula.\n` +
+            `2) Atau pasang ${cleanCore} dalam Arduino IDE supaya %LOCALAPPDATA%\\Arduino15\\packages\\esp32 dipautkan secara automatik.`;
+          broadcastProgress(friendlyMsg.split('\n')[0]);
+          return {
+            success: false,
+            stdout: res.stdout,
+            stderr: `${friendlyMsg}\n\nButiran teknikal: ${firstInstallErr.trim()}`,
+            installedCores,
+            networkError: true,
+          };
         }
         broadcastProgress(`Percubaan kedua memasang core ${cleanCore}...`);
         res = await runSpawnStream(
@@ -2815,7 +2939,6 @@ function registerIpcHandlers() {
         );
       }
       const installedCores = await listInstalledArduinoCores(bin);
-      const baseCore = cleanCore.split('@')[0];
       const coreVerified = res.ok || installedCores.some((c) => c.toLowerCase() === baseCore.toLowerCase());
       return {
         success: coreVerified,

@@ -641,23 +641,42 @@ export const HardwareUploadDialog: React.FC = () => {
                     }`}
                   >
                     {isRequiredCoreInstalled
-                      ? isMs
-                        ? `Core ${requiredCore}: Terpasang`
-                        : `Core ${requiredCore}: Installed`
+                      ? hw.cliAvailable
+                        ? isMs
+                          ? `Core ${requiredCore}: Terpasang (USB CLI)`
+                          : `Core ${requiredCore}: Installed (USB CLI)`
+                        : isMs
+                        ? `Core ${requiredCore}: Sedia (Simulator)`
+                        : `Core ${requiredCore}: Ready (Simulator)`
                       : hw.installingCoreId === requiredCore
                       ? isMs
                         ? `Core ${requiredCore}: Sedang memasang...`
                         : `Core ${requiredCore}: Installing...`
+                      : hw.cliAvailable
+                      ? isMs
+                        ? `Toolchain USB ${requiredCore}: Belum dipasang`
+                        : `USB Toolchain ${requiredCore}: Not installed`
                       : isMs
                       ? `Core ${requiredCore}: Belum dipasang`
                       : `Core ${requiredCore}: Not installed`}
                   </span>
-                  {requiredCore !== 'esp32:esp32' && isEsp32CoreInstalled && (
+                  {hw.cliAvailable && !isRequiredCoreInstalled && requiredCore === 'esp32:esp32' && (
                     <span className="px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
-                      {isMs ? 'Core esp32:esp32: Terpasang' : 'Core esp32:esp32: Installed'}
+                      {isMs ? 'Sim ESP32 (9 board): Sedia' : 'Sim ESP32 (9 boards): Ready'}
                     </span>
                   )}
-                  {(!isRequiredCoreInstalled || (hw.cliAvailable && hw.missingCore)) && (
+                  {requiredCore !== 'esp32:esp32' && isEsp32CoreInstalled && (
+                    <span className="px-2 py-0.5 rounded font-mono-code text-[10.5px] font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-300">
+                      {hw.cliAvailable
+                        ? isMs
+                          ? 'Core esp32:esp32: Terpasang (USB CLI)'
+                          : 'Core esp32:esp32: Installed (USB CLI)'
+                        : isMs
+                        ? 'Core esp32:esp32: Sedia (Simulator)'
+                        : 'Core esp32:esp32: Ready (Simulator)'}
+                    </span>
+                  )}
+                  {(!isRequiredCoreInstalled || (hw.cliAvailable && hw.missingCore && !isRequiredCoreInstalled)) && (
                     <button
                       type="button"
                       disabled={hw.isBusy || hw.installingCoreId === (hw.missingCore || requiredCore)}
@@ -673,7 +692,9 @@ export const HardwareUploadDialog: React.FC = () => {
                         : `Install Core ${hw.missingCore || requiredCore}`}
                     </button>
                   )}
-                  {hw.cliAvailable && (!isEsp32CoreInstalled || hw.missingDriverHints.length > 0) && (
+                  {hw.cliAvailable &&
+                    (hw.missingDriverHints.length > 0 ||
+                      (!isEsp32CoreInstalled && requiredCore !== 'esp32:esp32')) && (
                     <button
                       type="button"
                       disabled={hw.isBusy || hw.installingCoreId === 'esp32:esp32'}
@@ -837,7 +858,13 @@ export const HardwareUploadDialog: React.FC = () => {
                       onClick={() => void runBuildRecoveryAndRetry(lastFailureDiagnosis.stage === 'UPLOAD' ? 'upload' : 'compile')}
                       className="px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-500 disabled:opacity-45 text-white font-bold cursor-pointer"
                     >
-                      {isMs ? 'Build Recovery & Cuba Semula' : 'Build Recovery & Retry'}
+                      {lastFailureDiagnosis.code === 'NETWORK_OFFLINE'
+                        ? isMs
+                          ? lastFailureDiagnosis.recoveryLabelMs
+                          : lastFailureDiagnosis.recoveryLabelEn
+                        : isMs
+                        ? 'Build Recovery & Cuba Semula'
+                        : 'Build Recovery & Retry'}
                     </button>
                     {lastFailureDiagnosis.stage === 'COMPILE' && (
                       <button

@@ -35,6 +35,7 @@ const MODEL_PREFIX_MAP: Record<string, string> = {
   ir_receiver: 'IR',
   battery: 'BAT',
   power_supply: 'PSU',
+  adjustable_psu: 'DCPSU',
   bluetooth_hc05: 'BT',
   wifi_esp01: 'WIFI',
   touch_ttp223: 'TCH',

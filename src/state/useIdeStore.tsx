@@ -1573,8 +1573,8 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    if (state.hardware.installedCores.length === 0) return;
     const cliReady = Boolean(state.hardware.cliAvailable);
+    if (!cliReady && state.hardware.installedCores.length === 0) return;
     setBoardPackages((prev) => {
       const coreSet = new Set(state.hardware.installedCores.map((c) => c.toLowerCase()));
       let changed = false;
@@ -1587,6 +1587,13 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             installed: true,
             installedVersion: pkg.installedVersion || pkg.latestVersion,
             source: cliReady ? ('CLI' as const) : pkg.source || ('BUILTIN' as const),
+          };
+        }
+        if (cliReady && !isListed && pkg.source === 'CLI') {
+          changed = true;
+          return {
+            ...pkg,
+            source: 'BUILTIN' as const,
           };
         }
         return pkg;
@@ -3809,10 +3816,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setCliDetectedBoards(diag.detectedBoards);
     }
     const builtinInstalled = getInstalledCoreIds(boardPackagesRef.current);
-    const resolvedInstalledCores =
-      diag?.cliAvailable && diag.installedCores
-        ? Array.from(new Set([...builtinInstalled, ...diag.installedCores]))
-        : builtinInstalled;
+    const resolvedInstalledCores = diag?.cliAvailable
+      ? Array.from(new Set(diag.installedCores ?? []))
+      : builtinInstalled;
     setState((s) => ({
       ...s,
       hardware: {
@@ -3867,10 +3873,10 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       const cores = diag?.installedCores ?? [];
       const builtinInstalled = getInstalledCoreIds(boardPackagesRef.current);
-      const resolvedCores =
-        diag?.cliAvailable && diag.installedCores
-          ? Array.from(new Set([...builtinInstalled, ...cores]))
-          : builtinInstalled;
+      const resolvedCores = diag?.cliAvailable
+        ? Array.from(new Set(cores))
+        : builtinInstalled;
+      const hasCliEsp32 = cores.some((c) => c.toLowerCase() === 'esp32:esp32');
       setState((s) => ({
         ...s,
         hardware: {
@@ -3881,8 +3887,28 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           installedCores: resolvedCores,
         },
       }));
-      if (diag?.cliAvailable && !cores.includes('esp32:esp32') && !autoEnsuredEsp32Ref.current) {
+      if (diag?.cliAvailable && !hasCliEsp32 && !autoEnsuredEsp32Ref.current) {
         autoEnsuredEsp32Ref.current = true;
+        const isBrowserOffline =
+          typeof navigator !== 'undefined' && navigator.onLine === false;
+        if (isBrowserOffline) {
+          setState((s) => ({
+            ...s,
+            hardware: {
+              ...s.hardware,
+              progress: {
+                phase: 'DONE',
+                pct: 100,
+                message: 'Mod luar talian: Simulator ESP32 sedia. Toolchain USB esp32:esp32 memerlukan internet sekali sahaja.',
+              },
+              logs: [
+                ...s.hardware.logs,
+                'Mod luar talian dikesan — simulator sedia untuk semua 9 board ESP32; muat turun toolchain USB esp32:esp32 ditangguhkan sehingga internet aktif.',
+              ],
+            },
+          }));
+          return;
+        }
         setState((s) => ({
           ...s,
           hardware: {
@@ -3891,9 +3917,9 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             progress: {
               phase: 'SYNC',
               pct: 20,
-              message: 'Memasang sedia core esp32:esp32 secara automatik...',
+              message: 'Memasang sedia toolchain USB esp32:esp32 secara automatik...',
             },
-            logs: [...s.hardware.logs, 'Core esp32:esp32 belum ditemui — memasang sedia secara automatik...'],
+            logs: [...s.hardware.logs, 'Toolchain USB esp32:esp32 belum ditemui dalam arduino-cli — menyemak & memasang...'],
           },
         }));
         const res = await installBoardCoreViaElectron('esp32:esp32');
@@ -3913,28 +3939,40 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               progress: {
                 phase: 'DONE',
                 pct: 100,
-                message: 'Core esp32:esp32 kini sedia dipasang di MicroControlSim.',
+                message: 'Core esp32:esp32 kini sedia dipasang untuk USB & Simulator.',
               },
-              logs: [...s.hardware.logs, 'Core esp32:esp32 kini sedia dipasang di MicroControlSim.'],
+              logs: [...s.hardware.logs, 'Core esp32:esp32 kini sedia dipasang untuk USB & Simulator.'],
             },
           }));
         } else {
           const errDetail = (res.stderr || res.stdout || 'Semak sambungan internet untuk muat turun core ESP32.').trim();
+          const diagErr = diagnoseBuildOrUploadFailure(errDetail, {
+            stage: 'COMPILE',
+            fqbn: 'esp32:esp32:esp32',
+          });
           setState((s) => ({
             ...s,
             hardware: {
               ...s.hardware,
               installingCoreId: null,
               installedCores:
-                res.installedCores && res.installedCores.length > 0
-                  ? Array.from(new Set([...getInstalledCoreIds(boardPackagesRef.current), ...res.installedCores]))
-                  : Array.from(new Set([...getInstalledCoreIds(boardPackagesRef.current), ...s.hardware.installedCores])),
+                res.installedCores !== undefined
+                  ? Array.from(new Set(res.installedCores))
+                  : Array.from(new Set(cores)),
               progress: {
-                phase: 'ERROR',
-                pct: 0,
-                message: `Auto-pasang esp32:esp32 gagal: ${errDetail.slice(0, 120)}`,
+                phase: diagErr.code === 'NETWORK_OFFLINE' ? 'DONE' : 'ERROR',
+                pct: diagErr.code === 'NETWORK_OFFLINE' ? 100 : 0,
+                message:
+                  diagErr.code === 'NETWORK_OFFLINE'
+                    ? 'Luar talian: Simulator ESP32 sedia. Muat turun toolchain USB esp32:esp32 memerlukan internet / Arduino IDE.'
+                    : `Auto-pasang esp32:esp32 gagal: ${errDetail.slice(0, 120)}`,
               },
-              logs: [...s.hardware.logs, `ERR auto-pasang esp32:esp32: ${errDetail}`],
+              logs: [
+                ...s.hardware.logs,
+                diagErr.code === 'NETWORK_OFFLINE'
+                  ? `INFO: Toolchain USB esp32:esp32 ditangguhkan (tiada internet/DNS). Simulator kekal aktif untuk semua 9 board ESP32.`
+                  : `ERR auto-pasang esp32:esp32: ${errDetail}`,
+              ],
             },
           }));
         }
@@ -10248,9 +10286,40 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const diag = lastFailureDiagnosis;
         pushRecoveryLog('RECOVERY', 'WARN', `Memulakan Build Recovery (${diag?.code ?? 'CLEAN_RETRY'})...`);
 
+        if (diag?.code === 'NETWORK_OFFLINE') {
+          await refreshHardwareDiagnostics();
+          const curDiag = diagnoseBuildOrUploadFailure(
+            `no such host ${diag.missingCore || resolveBoardCoreId(selectedBoard)}`,
+            { stage: target === 'upload' ? 'UPLOAD' : 'COMPILE', fqbn: selectedBoard.fqbn }
+          );
+          setLastFailureDiagnosis(curDiag);
+          pushRecoveryLog('RECOVERY', 'WARN', 'Semakan Arduino15 selesai — internet/DNS masih diperlukan untuk memuat turun toolchain USB.');
+          return;
+        }
         if (diag?.code === 'MISSING_CORE' || diag?.recoveryAction === 'INSTALL_CORE_RETRY') {
           const core = diag.missingCore || resolveBoardCoreId(selectedBoard);
-          await installBoardCoreViaElectron(core);
+          const installRes = await installBoardCoreViaElectron(core);
+          if (!installRes.success) {
+            const errTxt = (installRes.stderr || installRes.stdout || `Gagal memasang core ${core}.`).trim();
+            const failDiag = diagnoseBuildOrUploadFailure(errTxt, {
+              stage: target === 'upload' ? 'UPLOAD' : 'COMPILE',
+              fqbn: selectedBoard.fqbn,
+            });
+            setLastFailureDiagnosis(failDiag);
+            setState((s) => ({
+              ...s,
+              hardware: {
+                ...s.hardware,
+                isBusy: false,
+                installingCoreId: null,
+                progress: { phase: 'ERROR', pct: 0, message: failDiag.titleMs },
+                logs: [...s.hardware.logs, `[Build Recovery ERR] ${errTxt}`],
+              },
+            }));
+            pushRecoveryLog('RECOVERY', 'ERROR', failDiag.titleMs);
+            return;
+          }
+          await refreshHardwareDiagnostics();
         } else if (diag?.code === 'MISSING_HEADER' || diag?.code === 'SYNTAX_ERROR') {
           // Run full iterative repair + dependency resolution first
           const latest = await runIterativeAutoRepairAndVerify({

@@ -449,8 +449,9 @@ jobs:
             "https://arduino.esp8266.com/stable/package_esp8266com_index.json" \
             "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json"
 
-          # Nota: Jangan bundel esp32:esp32 (>3 GB) dalam installer NSIS kerana NSIS mempunyai had 2 GB
-          # yang menyebabkan ralat "Installer integrity check has failed". Indeks ESP32 disimpan sedia & core dipasang automatik pada pelancaran pertama.
+          # Nota: esp32:esp32 penuh (~1.7 GB mampat / >3.5 GB diekstrak) melebihi had 2 GB NSIS jika dibundel terus dalam resources/bin/arduino-data.
+          # Indeks ESP32 disimpan sedia di sini, dan hook Setup (build/installer.nsh + build/installer-esp32.ps1) memprapasang toolchain esp32:esp32 semasa Setup.
+          test -f build/installer.nsh && test -f build/installer-esp32.ps1 || { echo "GAGAL: Hook prapasang ESP32 Setup tiada."; exit 1; }
           OK=0
           for i in 1 2 3; do
             if ./build/bin/arduino-cli.exe core update-index --additional-urls "${URLS}" \

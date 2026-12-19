@@ -277,6 +277,8 @@ export interface ComponentParams {
   freqHz?: number | null;
   voltage?: number | null;
   railVoltage?: number | null;
+  maxCurrentA?: number | null;
+  enabled?: boolean | null;
   address?: string | null;
   cols?: number | null;
   rows?: number | null;
@@ -868,6 +870,7 @@ export interface FailureDiagnosis {
     | 'AVR_STK500_SYNC'
     | 'MISSING_CORE'
     | 'MISSING_HEADER'
+    | 'NETWORK_OFFLINE'
     | 'FLASH_OVERFLOW'
     | 'SRAM_OVERFLOW'
     | 'CORRUPT_CACHE'

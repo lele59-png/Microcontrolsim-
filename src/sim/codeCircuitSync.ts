@@ -2451,6 +2451,7 @@ const OFF_BREADBOARD_MODELS = new Set([
   'battery',
   'battery_lipo',
   'power_supply',
+  'adjustable_psu',
 ]);
 
 export function isComponentTooWideForBreadboard(def: ComponentDefinition): boolean {

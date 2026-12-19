@@ -145,6 +145,7 @@ const KNOWN_HANDLED_KEYS: Record<string, string[]> = {
   ir_receiver: ['protocol'],
   battery: ['voltage'],
   power_supply: ['railVoltage'],
+  adjustable_psu: ['voltage', 'maxCurrentA', 'enabled'],
   bluetooth_hc05: ['baudRate'],
   wifi_esp01: ['baudRate'],
   gsm_sim800l: ['baudRate', 'gsmOperator', 'gsmSignalRssi'],
@@ -2560,6 +2561,100 @@ export const ComponentPropertiesModal: React.FC<ComponentPropertiesModalProps> =
               </div>
             </div>
           )}
+
+          {/* Adjustable DC Power Supply */}
+          {model === 'adjustable_psu' && (() => {
+            const psuEnabled = (mergedParams.enabled ?? true) !== false;
+            const psuVoltage = Math.max(1.2, Math.min(24.0, Number(mergedParams.voltage ?? 5.0)));
+            const psuMaxCurrent = Math.max(0.5, Math.min(5.0, Number(mergedParams.maxCurrentA ?? 2.0)));
+            const liveMa = Math.round(comp.runtimeState.currentMa ?? 0);
+            return (
+              <div className="space-y-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-800 dark:text-slate-200">
+                    {isMs ? 'Bekalan Kuasa DC Boleh Laras' : 'Adjustable DC Power Supply'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateComponentParams(comp.instanceId, { enabled: !psuEnabled })}
+                    className={`px-3 py-1 rounded-md border text-[11px] font-bold cursor-pointer transition-colors ${
+                      psuEnabled
+                        ? 'bg-emerald-600 border-emerald-500 text-white'
+                        : 'bg-rose-600/20 border-rose-500/50 text-rose-500'
+                    }`}
+                  >
+                    {psuEnabled ? (isMs ? 'Output: ON' : 'Output: ON') : (isMs ? 'Output: OFF' : 'Output: OFF')}
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500">{isMs ? 'Voltan Output (V+)' : 'Output Voltage (V+)'}</span>
+                    <span className="font-mono-code font-bold text-emerald-500">
+                      {psuEnabled ? `${psuVoltage.toFixed(1)}V` : '0.0V (OFF)'}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={1.2}
+                    max={24.0}
+                    step={0.1}
+                    value={psuVoltage}
+                    onChange={(e) =>
+                      updateComponentParams(comp.instanceId, {
+                        voltage: Math.round(Number(e.target.value) * 10) / 10,
+                      })
+                    }
+                    className="w-full accent-teal-500 cursor-pointer"
+                  />
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-1">
+                    {[3.3, 5.0, 6.0, 9.0, 12.0, 24.0].map((v) => (
+                      <button
+                        key={v}
+                        type="button"
+                        onClick={() => updateComponentParams(comp.instanceId, { voltage: v })}
+                        className={`py-1 px-1.5 rounded border font-mono-code text-[11px] font-semibold cursor-pointer ${
+                          Math.abs(psuVoltage - v) < 0.05
+                            ? 'bg-teal-600 border-teal-500 text-white'
+                            : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)]'
+                        }`}
+                      >
+                        {v === 3.3 ? '3.3V' : `${v}V`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px]">
+                    <span className="text-slate-500">{isMs ? 'Had Arus (Current Limit)' : 'Current Limit'}</span>
+                    <span className="font-mono-code font-semibold text-sky-400">
+                      {(liveMa / 1000).toFixed(2)}A / {psuMaxCurrent.toFixed(1)}A
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0.5}
+                    max={5.0}
+                    step={0.1}
+                    value={psuMaxCurrent}
+                    onChange={(e) =>
+                      updateComponentParams(comp.instanceId, {
+                        maxCurrentA: Math.round(Number(e.target.value) * 10) / 10,
+                      })
+                    }
+                    className="w-full accent-sky-500 cursor-pointer"
+                  />
+                </div>
+
+                <p className="text-[10.5px] leading-relaxed text-slate-500">
+                  {isMs
+                    ? 'Sambung pin V+ ke VCC dan GND ke GND komponen kuasa terasing (servo, relay, motor DC, buzzer, LED). Sambung GND bersama ke board MCU jika memerlukan rujukan isyarat kawalan PWM/logik.'
+                    : 'Wire V+ to VCC and GND to GND of external-power loads (servo, relay, DC motor, buzzer, LED). Tie GND to the MCU board GND if sharing PWM/logic control signals.'}
+                </p>
+              </div>
+            );
+          })()}
 
           {/* UART Comms (HC-05 / ESP-01 / GPS NEO-6M) */}
           {(model === 'bluetooth_hc05' || model === 'wifi_esp01' || model === 'gps_neo6m') && (
