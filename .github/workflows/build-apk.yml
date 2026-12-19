@@ -811,6 +811,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: ${{ env.EXE_NAME }}
+          compression-level: 0
           path: |
             ${{ env.EXE_NAME }}
             ${{ env.EXE_NAME }}.sha256
@@ -870,7 +871,7 @@ jobs:
             echo ""
             echo "Muat turun APK untuk Android, atau installer .exe untuk Windows."
             echo "Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall)."
-            echo "Nota Windows: Salin (Copy & Paste) fail .exe ke folder tempatan PC seperti Desktop atau C:\\Users\\<Nama>\\Downloads terlebih dahulu sebelum dijalankan. Jangan buka terus dari folder Download telefon melalui sambungan USB MTP (contoh: 'Redmi Note 11' / 'Search Results in Download') kerana Windows tidak menyokong pelaksanaan installer NSIS terus daripada storan MTP telefon."
+            echo "Nota Windows: Muat turun fail \`MicroControlSim-Setup.exe\` terus dari bahagian **Releases** (bukan fail .zip dari tab Actions). Simpan (Save As) & jalankan dari Desktop atau C:\\Users\\<Nama>\\Downloads — jangan buka terus dari preview .zip / INetCache atau storan USB MTP telefon (mengelak ralat Windows \`Error 0x80004005\` / \`NSIS Error\`). Jika mengekstrak fail .zip dari Actions, gunakan **7-Zip** atau **WinRAR**."
             echo ""
             echo "### Semakan Integriti (SHA-256)"
             echo '```text'

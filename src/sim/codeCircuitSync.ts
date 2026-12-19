@@ -2031,7 +2031,29 @@ function createWireRouterContext(
   definitions: ComponentDefinition[],
   initialWires: WireConnection[]
 ): WireRouterContext {
-  const wires = [...initialWires];
+  let maxWireIdx = 0;
+  for (const w of initialWires) {
+    const m = w.id.match(/_(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxWireIdx) maxWireIdx = n;
+    }
+  }
+  let wireIdx = maxWireIdx + 1;
+  const seenIds = new Set<string>();
+  const wires = initialWires.map((w) => {
+    if (!seenIds.has(w.id)) {
+      seenIds.add(w.id);
+      return w;
+    }
+    const basePrefix = w.id.replace(/_\d+$/, '') || 'autosync_w';
+    let nextId = `${basePrefix}_${wireIdx++}`;
+    while (seenIds.has(nextId)) {
+      nextId = `${basePrefix}_${wireIdx++}`;
+    }
+    seenIds.add(nextId);
+    return { ...w, id: nextId };
+  });
   const occupiedHoleRefs = new Set<string>();
   const boardPins = getBoardPins(board);
   const hasBoardPin = (name: string) =>
@@ -2085,7 +2107,7 @@ function createWireRouterContext(
       if (boardPinName === '5V' || boardPinName === 'VCC') return powerPin;
       return boardPins.find((p) => p.pinName.toUpperCase() === boardPinName.toUpperCase())?.pinName;
     },
-    wireIdx: 1,
+    wireIdx,
   };
 }
 
@@ -2121,8 +2143,13 @@ function addWireSafe(
       (w.fromRef === toRef && w.toRef === fromRef)
   );
   if (exists) return;
+  const usedIds = new Set(ctx.wires.map((w) => w.id));
+  let wireId = `${idPrefix}_${ctx.wireIdx++}`;
+  while (usedIds.has(wireId)) {
+    wireId = `${idPrefix}_${ctx.wireIdx++}`;
+  }
   ctx.wires.push({
-    id: `${idPrefix}_${ctx.wireIdx++}`,
+    id: wireId,
     fromRef,
     toRef,
     color,

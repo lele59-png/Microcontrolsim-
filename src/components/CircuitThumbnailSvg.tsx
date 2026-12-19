@@ -97,7 +97,7 @@ export const CircuitThumbnailSvg: React.FC<CircuitThumbnailSvgProps> = ({
         const midX = 28 + (idx % 3) * 4;
         return (
           <path
-            key={w.id || idx}
+            key={`${w.id || 'wire'}_${idx}`}
             d={`M 24 ${yStart} L ${midX} ${yStart} L ${midX} ${ty.toFixed(1)} L ${tx.toFixed(1)} ${ty.toFixed(1)}`}
             fill="none"
             stroke={w.color || '#22c55e'}

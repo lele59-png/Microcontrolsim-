@@ -477,12 +477,47 @@ interface ActiveDraftSnapshot {
   savedAt: number;
 }
 
+function dedupeWireIds(wires: WireConnection[]): { wires: WireConnection[]; changed: boolean } {
+  if (!Array.isArray(wires) || wires.length <= 1) {
+    return { wires: Array.isArray(wires) ? wires : [], changed: false };
+  }
+  let maxIdx = 0;
+  for (const w of wires) {
+    const m = String(w?.id || '').match(/_(\d+)$/);
+    if (m) {
+      const n = Number(m[1]);
+      if (Number.isFinite(n) && n > maxIdx) maxIdx = n;
+    }
+  }
+  let nextIdx = maxIdx + 1;
+  const seen = new Set<string>();
+  let changed = false;
+  const out = wires.map((w, i) => {
+    const rawId = w?.id ? String(w.id) : `wire_${i + 1}`;
+    if (!seen.has(rawId)) {
+      seen.add(rawId);
+      return rawId === w.id ? w : { ...w, id: rawId };
+    }
+    changed = true;
+    const prefix = rawId.replace(/_\d+$/, '') || 'autosync_w';
+    let candidate = `${prefix}_${nextIdx++}`;
+    while (seen.has(candidate)) {
+      candidate = `${prefix}_${nextIdx++}`;
+    }
+    seen.add(candidate);
+    return { ...w, id: candidate };
+  });
+  return { wires: out, changed };
+}
+
 function loadActiveDraftSnapshot(): ActiveDraftSnapshot | null {
   try {
     const raw = localStorage.getItem(STORAGE_AUTOSAVE_DRAFT_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<ActiveDraftSnapshot>;
     if (!parsed || !Array.isArray(parsed.files) || parsed.files.length === 0) return null;
+    const rawWires = Array.isArray(parsed.circuit?.wires) ? parsed.circuit.wires : [];
+    const repairedWires = dedupeWireIds(rawWires);
     return {
       sketchId: parsed.sketchId || `sketch_${Date.now()}`,
       sketchName: parsed.sketchName || 'AutoRecoveredSketch',
@@ -490,7 +525,7 @@ function loadActiveDraftSnapshot(): ActiveDraftSnapshot | null {
       files: parsed.files.map((f) => ({ name: String(f.name || 'sketch.ino'), content: String(f.content ?? '') })),
       circuit: {
         components: Array.isArray(parsed.circuit?.components) ? parsed.circuit.components : [],
-        wires: Array.isArray(parsed.circuit?.wires) ? parsed.circuit.wires : [],
+        wires: repairedWires.wires,
         notes: Array.isArray(parsed.circuit?.notes) ? parsed.circuit.notes : [],
       },
       currentSaveLocation:
@@ -549,6 +584,23 @@ function buildDefaultMenuStarterSimulators(): SavedSketch[] {
   return starters;
 }
 
+function repairSavedSketchesWires(sketches: SavedSketch[]): { list: SavedSketch[]; changed: boolean } {
+  let anyChanged = false;
+  const list = sketches.map((sk) => {
+    const res = dedupeWireIds(sk.circuit?.wires ?? []);
+    if (!res.changed) return sk;
+    anyChanged = true;
+    return {
+      ...sk,
+      circuit: {
+        ...sk.circuit,
+        wires: res.wires,
+      },
+    };
+  });
+  return { list, changed: anyChanged };
+}
+
 function loadSavedSketches(): SavedSketch[] {
   try {
     const raw = localStorage.getItem(STORAGE_SKETCHES_KEY);
@@ -559,7 +611,10 @@ function loadSavedSketches(): SavedSketch[] {
 
     if (!alreadySeeded) {
       const existingIds = new Set(existing.map((sk) => sk.id));
-      const merged = [...existing, ...starters.filter((st) => !existingIds.has(st.id))];
+      const merged = repairSavedSketchesWires([
+        ...existing,
+        ...starters.filter((st) => !existingIds.has(st.id)),
+      ]).list;
       localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(merged));
       localStorage.setItem(STORAGE_STARTERS_SEEDED_KEY, '1');
       localStorage.setItem(STORAGE_STARTERS_MIGRATED_KEY, '1');
@@ -568,16 +623,22 @@ function loadSavedSketches(): SavedSketch[] {
 
     if (!alreadyMigratedV2) {
       const starterById = new Map(starters.map((st) => [st.id, st]));
-      const refreshed = existing.map((sk) => {
-        const fresh = starterById.get(sk.id);
-        return fresh ? { ...sk, boardId: fresh.boardId, files: fresh.files, circuit: fresh.circuit } : sk;
-      });
+      const refreshed = repairSavedSketchesWires(
+        existing.map((sk) => {
+          const fresh = starterById.get(sk.id);
+          return fresh ? { ...sk, boardId: fresh.boardId, files: fresh.files, circuit: fresh.circuit } : sk;
+        })
+      ).list;
       localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(refreshed));
       localStorage.setItem(STORAGE_STARTERS_MIGRATED_KEY, '1');
       return refreshed;
     }
 
-    return existing;
+    const repaired = repairSavedSketchesWires(existing);
+    if (repaired.changed) {
+      localStorage.setItem(STORAGE_SKETCHES_KEY, JSON.stringify(repaired.list));
+    }
+    return repaired.list;
   } catch {
     return buildDefaultMenuStarterSimulators();
   }

@@ -737,8 +737,8 @@ export const ReleaseDownloadControls: React.FC<ReleaseDownloadControlsProps> = (
             ? 'Sokongan VPN aktif: muat turun melalui butang Auto-Resume di atas menyambung automatik (HTTP Range) dan mengesahkan SHA-256 + CRC32 NSIS (lebih selamat daripada muat turun Chrome). Untuk .exe Windows, salin dari Download/MicroControlSim ke PC dan sahkan dengan certutil jika perlu.'
             : 'VPN supported: the Auto-Resume buttons above verify SHA-256 + NSIS CRC32 (safer than Chrome downloads). Copy Windows .exe from Download/MicroControlSim to PC and verify via certutil if needed.'
           : isMs
-          ? 'Sokongan VPN aktif: selepas salin .exe ke PC (Desktop / Documents), jika NSIS Error masih muncul walaupun saiz 519 MB dan ikon terpapar, muat turun Chrome/VPN atau salinan USB telah rosak sebahagian baitnya. Gunakan butang Auto-Resume dalam APK/EXE atau semak SHA-256 di Windows (certutil -hashfile MicroControlSim-Setup.exe SHA256) dengan EXE SHA-256.'
-          : 'VPN supported: if NSIS Error still appears on PC even with 519 MB size and app icon shown, the browser/VPN download or USB MTP copy had corrupted bytes. Use the in-app Auto-Resume downloader or verify via certutil -hashfile MicroControlSim-Setup.exe SHA256 against EXE SHA-256.'}
+          ? 'Sokongan VPN aktif: muat turun MicroControlSim-Setup.exe terus dari halaman Releases (bukan fail .zip di Actions) dan simpan ke Desktop / Downloads. Jika muncul "Error 0x80004005" semasa menyalin/mengekstrak dari .zip (INetCache), ekstrak guna 7-Zip/WinRAR atau muat turun semula .exe terus. Jika NSIS Error masih muncul, sahkan dengan certutil -hashfile MicroControlSim-Setup.exe SHA256.'
+          : 'VPN supported: download MicroControlSim-Setup.exe directly from Releases (not the Actions .zip) and save to Desktop / Downloads. If Windows shows "Error 0x80004005" while copying/extracting from a .zip (INetCache), extract using 7-Zip/WinRAR or re-download the .exe directly. If NSIS Error appears, verify with certutil -hashfile MicroControlSim-Setup.exe SHA256.'}
       </p>
     </div>
   );
