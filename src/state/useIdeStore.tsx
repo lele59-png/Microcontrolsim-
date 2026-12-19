@@ -8738,6 +8738,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!res.success) {
             throw new Error(res.stderr || `Gagal memasang core ${coreId}.`);
           }
+          setLastFailureDiagnosis(null);
           setState((s) => ({
             ...s,
             hardware: {
@@ -8760,13 +8761,19 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           void refreshHardwareDiagnostics();
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const failDiag = diagnoseBuildOrUploadFailure(msg, {
+            stage: 'UPLOAD',
+            fqbn: selectedBoard.fqbn,
+          });
+          setLastFailureDiagnosis(failDiag);
+          void refreshHardwareDiagnostics();
           setState((s) => ({
             ...s,
             hardware: {
               ...s.hardware,
               isBusy: false,
               installingCoreId: null,
-              progress: { phase: 'ERROR', pct: 0, message: msg },
+              progress: { phase: 'ERROR', pct: 0, message: failDiag.titleMs },
               logs: [...s.hardware.logs, `ERR Core: ${msg}`],
             },
           }));
@@ -8831,6 +8838,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           await scanUsbPorts(true);
           await refreshHardwareDiagnostics();
+          setLastFailureDiagnosis(null);
           const combinedMsg = driverMsg ? `${coreMsg} ${driverMsg}` : `${coreMsg} Sedia untuk Compile & Upload.`;
           setState((s) => ({
             ...s,
@@ -8850,6 +8858,11 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }));
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          const failDiag = diagnoseBuildOrUploadFailure(msg, {
+            stage: 'UPLOAD',
+            fqbn: selectedBoard.fqbn,
+          });
+          setLastFailureDiagnosis(failDiag);
           await refreshHardwareDiagnostics();
           setState((s) => ({
             ...s,
@@ -8857,7 +8870,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ...s.hardware,
               isBusy: false,
               installingCoreId: null,
-              progress: { phase: 'ERROR', pct: 0, message: msg },
+              progress: { phase: 'ERROR', pct: 0, message: failDiag.titleMs },
               logs: [...s.hardware.logs, `ERR Persediaan ESP32: ${msg}`],
             },
           }));
@@ -9167,6 +9180,7 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             );
             resp = retry.resp;
             via = retry.via;
+            void refreshHardwareDiagnostics();
           }
           if (!resp.success && resp.stderr) {
             const firstDiag = diagnoseBuildOrUploadFailure(resp.stderr, { stage: 'COMPILE', fqbn: selectedBoard.fqbn });
@@ -9727,6 +9741,18 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               if (!coreRes.success) {
                 throw new Error(coreRes.stderr || `Gagal memasang core ${neededCore}.`);
               }
+              setState((s) => ({
+                ...s,
+                hardware: {
+                  ...s.hardware,
+                  missingCore: null,
+                  installedCores:
+                    coreRes.installedCores && coreRes.installedCores.length > 0
+                      ? coreRes.installedCores
+                      : Array.from(new Set([...s.hardware.installedCores, neededCore])),
+                },
+              }));
+              void refreshHardwareDiagnostics();
               const retry = await compileViaNativeOrBridge(
                 cur.hardware.bridgeUrl,
                 selectedBoard,

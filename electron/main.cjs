@@ -484,14 +484,16 @@ function hasCoreInDataDir(dataDir, vendor, arch) {
     const versions = fs
       .readdirSync(archDir, { withFileTypes: true })
       .filter((ent) => ent.isDirectory() || ent.isSymbolicLink());
-    return versions.length > 0;
+    return versions.some((ent) =>
+      fs.existsSync(path.join(archDir, ent.name, 'platform.txt'))
+    );
   } catch {
     return false;
   }
 }
 
 function isNetworkOrDnsError(text) {
-  return /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|connection refused|connection reset|i\/o timeout/i.test(
+  return /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|connection refused|connection reset|i\/o timeout|timeout awaiting response headers|no address associated|context deadline exceeded|socket hang up|econnreset|etimedout/i.test(
     String(text || '')
   );
 }
@@ -988,7 +990,13 @@ function scanInstalledCoresFromDisk(dataDir) {
         if (!archEnt.isDirectory() && !archEnt.isSymbolicLink()) continue;
         const archPath = path.join(hwDir, archEnt.name);
         try {
-          const versions = fs.readdirSync(archPath, { withFileTypes: true }).filter((v) => v.isDirectory() || v.isSymbolicLink());
+          const versions = fs
+            .readdirSync(archPath, { withFileTypes: true })
+            .filter(
+              (v) =>
+                (v.isDirectory() || v.isSymbolicLink()) &&
+                fs.existsSync(path.join(archPath, v.name, 'platform.txt'))
+            );
           if (versions.length > 0) {
             detected.add(`${vendorEnt.name}:${archEnt.name}`);
           }
@@ -2854,14 +2862,16 @@ function registerIpcHandlers() {
         }
       }
 
-      // Bersihkan folder tmp ekstraksi separuh yang mungkin rosak daripada cubaan terdahulu
-      try {
-        const tmpRoot = path.join(dataDir, 'tmp');
-        if (fs.existsSync(tmpRoot)) {
-          fs.rmSync(tmpRoot, { recursive: true, force: true });
+      // Bersihkan folder tmp/staging ekstraksi separuh yang mungkin rosak daripada cubaan terdahulu
+      for (const dirName of ['tmp', 'staging']) {
+        try {
+          const p = path.join(dataDir, dirName);
+          if (fs.existsSync(p)) {
+            fs.rmSync(p, { recursive: true, force: true });
+          }
+        } catch {
+          // ignore cleanup failure
         }
-      } catch {
-        // ignore cleanup failure
       }
 
       broadcastProgress(`Mengemas kini indeks board untuk ${cleanCore}...`);
@@ -2906,13 +2916,15 @@ function registerIpcHandlers() {
       );
       const firstInstallErr = `${res.stderr || ''}\n${res.stdout || ''}`;
       if (!res.ok) {
-        try {
-          const tmpRoot = path.join(dataDir, 'tmp');
-          if (fs.existsSync(tmpRoot)) {
-            fs.rmSync(tmpRoot, { recursive: true, force: true });
+        for (const dirName of ['tmp', 'staging']) {
+          try {
+            const p = path.join(dataDir, dirName);
+            if (fs.existsSync(p)) {
+              fs.rmSync(p, { recursive: true, force: true });
+            }
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
         if (isNetworkOrDnsError(firstInstallErr)) {
           const installedCores = await listInstalledArduinoCores(bin);

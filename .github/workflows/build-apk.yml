@@ -351,7 +351,7 @@ jobs:
   build-windows:
     needs: resolve-version
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -450,8 +450,8 @@ jobs:
             "https://github.com/earlephilhower/arduino-pico/releases/download/global/package_rp2040_index.json"
 
           # Nota: esp32:esp32 penuh (~1.7 GB mampat / >3.5 GB diekstrak) melebihi had 2 GB NSIS jika dibundel terus dalam resources/bin/arduino-data.
-          # Indeks ESP32 disimpan sedia di sini, dan hook Setup (build/installer.nsh + build/installer-esp32.ps1) memprapasang toolchain esp32:esp32 semasa Setup.
-          test -f build/installer.nsh && test -f build/installer-esp32.ps1 || { echo "GAGAL: Hook prapasang ESP32 Setup tiada."; exit 1; }
+          # Indeks ESP32 disimpan sedia di sini, dan hook Setup (scripts/installer.nsh + scripts/installer-esp32.ps1) memprapasang toolchain esp32:esp32 semasa Setup.
+          test -f scripts/installer.nsh && test -f scripts/installer-esp32.ps1 || { echo "GAGAL: Hook prapasang ESP32 Setup tiada."; exit 1; }
           OK=0
           for i in 1 2 3; do
             if ./build/bin/arduino-cli.exe core update-index --additional-urls "${URLS}" \
@@ -472,6 +472,135 @@ jobs:
           rm -rf build/tmp-arduino-downloads build/tmp-arduino-user build/bin/arduino-data/staging build/bin/arduino-data/tmp
           find build/bin/arduino-data -type d \( -iname "doc" -o -iname "docs" -o -iname "man" -o -iname "info" -o -iname "examples" -o -iname "share" \) -exec rm -rf {} + 2>/dev/null || true
           du -sh build/bin/arduino-data
+
+      - name: Bundel offline core & toolchain ESP32 (esp32:esp32) dalam Setup Windows
+        run: |
+          set -euo pipefail
+          WIN_ROOT="$(pwd -W)"
+          ESP_DATA_UNIX="build/tmp-esp32-data"
+          ESP_DATA_WIN="${WIN_ROOT}/build/tmp-esp32-data"
+          ESP_DL_WIN="${WIN_ROOT}/build/tmp-esp32-downloads"
+          ESP_USER_WIN="${WIN_ROOT}/build/tmp-esp32-user"
+          ESP_STAGE_UNIX="build/tmp-esp32-stage"
+          ESP_OFFLINE_DIR="build/esp32-offline"
+          ESP_ARCHIVE_UNIX="${ESP_OFFLINE_DIR}/esp32-toolchain-win64.7z"
+          ESP_ARCHIVE_WIN="${WIN_ROOT}/${ESP_ARCHIVE_UNIX}"
+          ESP32_URL="https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+
+          rm -rf "$ESP_DATA_UNIX" "build/tmp-esp32-downloads" "build/tmp-esp32-user" "$ESP_STAGE_UNIX" "$ESP_OFFLINE_DIR" "build/tmp-esp32-smoke"
+          mkdir -p "$ESP_DATA_UNIX" "build/tmp-esp32-downloads" "build/tmp-esp32-user" "$ESP_STAGE_UNIX" "$ESP_OFFLINE_DIR" "build/bin/7z"
+
+          # Bundel 7z.exe + 7z.dll (~2.5 MB) supaya Setup boleh mengekstrak .7z luar talian pada mana-mana PC Windows
+          SEVEN_ZIP_DIR=""
+          for CAND_DIR in "/c/Program Files/7-Zip" "/c/Program Files (x86)/7-Zip"; do
+            if [ -f "${CAND_DIR}/7z.exe" ] && [ -f "${CAND_DIR}/7z.dll" ]; then
+              SEVEN_ZIP_DIR="$CAND_DIR"
+              break
+            fi
+          done
+          if [ -z "$SEVEN_ZIP_DIR" ]; then
+            echo "GAGAL: 7-Zip (7z.exe + 7z.dll) tidak ditemui pada runner Windows."
+            exit 1
+          fi
+          SEVEN_ZIP="${SEVEN_ZIP_DIR}/7z.exe"
+          cp -f "${SEVEN_ZIP_DIR}/7z.exe" "${SEVEN_ZIP_DIR}/7z.dll" "build/bin/7z/"
+          ls -lh build/bin/7z/
+
+          # Pastikan hook Setup wujud
+          test -f scripts/installer.nsh && test -f scripts/installer-esp32.ps1 || { echo "GAGAL: Hook prapasang ESP32 Setup tiada."; exit 1; }
+
+          export ARDUINO_CONFIG_FILE="${ESP_DATA_WIN}/arduino-cli.yaml"
+          export ARDUINO_DIRECTORIES_DATA="${ESP_DATA_WIN}"
+          export ARDUINO_DIRECTORIES_DOWNLOADS="${ESP_DL_WIN}"
+          export ARDUINO_DIRECTORIES_USER="${ESP_USER_WIN}"
+
+          ./build/bin/arduino-cli.exe config init --overwrite --dest-file "${ARDUINO_CONFIG_FILE}"
+          ./build/bin/arduino-cli.exe config add board_manager.additional_urls "${ESP32_URL}"
+
+          OK=0
+          for i in 1 2 3; do
+            if ./build/bin/arduino-cli.exe core update-index --additional-urls "${ESP32_URL}" \
+              && ./build/bin/arduino-cli.exe core install esp32:esp32 --additional-urls "${ESP32_URL}"; then
+              OK=1
+              break
+            fi
+            echo "Percubaan $i memasang core esp32:esp32 gagal. Cuba semula dalam 20 saat..."
+            sleep 20
+          done
+          [ "$OK" = "1" ] || { echo "GAGAL memasang core esp32:esp32 untuk pakej luar talian Windows."; exit 1; }
+
+          # Simpan indeks ESP32 dalam bundel asas arduino-data juga
+          if [ -f "${ESP_DATA_UNIX}/package_esp32_index.json" ]; then
+            cp -f "${ESP_DATA_UNIX}/package_esp32_index.json" "build/bin/arduino-data/package_esp32_index.json"
+          fi
+
+          # Buang fail debug/dokumentasi yang tidak diperlukan oleh compile/upload USB (kekalkan 100% semua 9 board ESP32)
+          rm -rf "${ESP_DATA_UNIX}/packages/esp32/tools/openocd-esp32" \
+                 "${ESP_DATA_UNIX}/packages/esp32/tools/xtensa-esp-elf-gdb" \
+                 "${ESP_DATA_UNIX}/packages/esp32/tools/riscv32-esp-elf-gdb" \
+                 "${ESP_DATA_UNIX}/packages/esp32/tools/esp-x32" 2>/dev/null || true
+          find "${ESP_DATA_UNIX}/packages/esp32" -type d \( -iname "doc" -o -iname "docs" -o -iname "man" -o -iname "info" -o -iname "examples" -o -iname "test" -o -iname "tests" -o -iname "locale" -o -iname "gdb" \) -exec rm -rf {} + 2>/dev/null || true
+          find "${ESP_DATA_UNIX}/packages/esp32" -type f \( -iname "*-gdb.exe" -o -iname "*-gdb-add-index*" -o -iname "*.pdb" \) -delete 2>/dev/null || true
+
+          run_esp32_smoke_compile() {
+            mkdir -p build/tmp-esp32-smoke/SmokeEsp32
+            cat << 'EOF' > build/tmp-esp32-smoke/SmokeEsp32/SmokeEsp32.ino
+          #include <WiFi.h>
+          void setup() { Serial.begin(115200); }
+          void loop() {}
+          EOF
+            ./build/bin/arduino-cli.exe compile --fqbn esp32:esp32:esp32 "${WIN_ROOT}/build/tmp-esp32-smoke/SmokeEsp32"
+            ./build/bin/arduino-cli.exe compile --fqbn esp32:esp32:esp32c3 "${WIN_ROOT}/build/tmp-esp32-smoke/SmokeEsp32"
+            rm -rf build/tmp-esp32-smoke
+          }
+
+          # Ujian compile luar talian sebenar untuk Xtensa (ESP32) & RISC-V (ESP32-C3) selepas pemangkasan
+          run_esp32_smoke_compile
+          echo "Saiz packages/esp32 selepas pemangkasan tanpa hilang fungsi:"
+          du -sm "${ESP_DATA_UNIX}/packages/esp32" "${ESP_DATA_UNIX}/packages/esp32/tools/"* 2>/dev/null || true
+
+          # Sediakan struktur arkib supaya diekstrak terus ke %LOCALAPPDATA%\MicroControlSim\arduino-data
+          mkdir -p "${ESP_STAGE_UNIX}/packages"
+          cp -r "${ESP_DATA_UNIX}/packages/esp32" "${ESP_STAGE_UNIX}/packages/esp32"
+          if [ -f "${ESP_DATA_UNIX}/package_esp32_index.json" ]; then
+            cp -f "${ESP_DATA_UNIX}/package_esp32_index.json" "${ESP_STAGE_UNIX}/package_esp32_index.json"
+          fi
+
+          pack_esp32_7z() {
+            rm -f "$ESP_ARCHIVE_UNIX"
+            local PACK_ITEMS=("packages")
+            if [ -f "${ESP_STAGE_UNIX}/package_esp32_index.json" ]; then
+              PACK_ITEMS+=("package_esp32_index.json")
+            fi
+            (cd "$ESP_STAGE_UNIX" && "$SEVEN_ZIP" a -t7z -m0=lzma2 -mx=7 -ms=on -md=64m -mmt=on "$ESP_ARCHIVE_WIN" "${PACK_ITEMS[@]}" > /dev/null)
+          }
+
+          pack_esp32_7z
+          ESP32_7Z_MB=$(du -sm "$ESP_ARCHIVE_UNIX" | awk '{print $1}')
+          echo "Saiz awal esp32-toolchain-win64.7z: ${ESP32_7Z_MB} MB"
+
+          # Jika >1180 MB (berisiko melepasi had 2 GB NSIS bersama Electron + AVR + Ollama),
+          # buang pustaka cip yang TIDAK wujud dalam katalog 9 board aplikasi (esp32c2/esp32p4/esp32c5/esp32c61) dan uji semula.
+          if [ "${ESP32_7Z_MB:-0}" -gt 1180 ]; then
+            echo "Arkib ESP32 melebihi 1180 MB — memangkas pustaka cip tidak digunakan (esp32c2/esp32p4/esp32c5/esp32c61)..."
+            for UNUSED in esp32c2 esp32p4 esp32c5 esp32c61; do
+              find "${ESP_STAGE_UNIX}/packages/esp32/tools" -maxdepth 4 -type d -iname "$UNUSED" -exec rm -rf {} + 2>/dev/null || true
+              find "${ESP_DATA_UNIX}/packages/esp32/tools" -maxdepth 4 -type d -iname "$UNUSED" -exec rm -rf {} + 2>/dev/null || true
+            done
+            run_esp32_smoke_compile
+            pack_esp32_7z
+            ESP32_7Z_MB=$(du -sm "$ESP_ARCHIVE_UNIX" | awk '{print $1}')
+            echo "Saiz esp32-toolchain-win64.7z selepas pangkas cip tidak digunakan: ${ESP32_7Z_MB} MB"
+          fi
+
+          # Sahkan integriti arkib .7z
+          "$SEVEN_ZIP" t "$ESP_ARCHIVE_UNIX" > /dev/null
+          ls -lh "$ESP_ARCHIVE_UNIX"
+
+          # Bersihkan folder sementara supaya release/win-unpacked kekal ringan & tidak dibelenggu had mmap NSIS
+          rm -rf "$ESP_DATA_UNIX" "build/tmp-esp32-downloads" "build/tmp-esp32-user" "$ESP_STAGE_UNIX" "build/tmp-esp32-smoke"
+          echo "ESP32_7Z_MB=${ESP32_7Z_MB}" >> "$GITHUB_ENV"
+
 
       - name: Pasang sedia semua library Arduino dalam installer Windows (.exe)
         run: |
@@ -659,7 +788,61 @@ jobs:
       - name: Build Windows installer (.exe)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-        run: npx electron-builder --win nsis --publish never
+        run: |
+          set -euo pipefail
+          WIN_ROOT="$(pwd -W)"
+          ESP_ARCHIVE_UNIX="build/esp32-offline/esp32-toolchain-win64.7z"
+          ESP_ARCHIVE_WIN="$(cygpath -w "${WIN_ROOT}/${ESP_ARCHIVE_UNIX}")"
+          EMBED_NSH="scripts/_esp32_embed.nsh"
+          rm -f "$EMBED_NSH"
+
+          ESP_MB=0
+          if [ -f "$ESP_ARCHIVE_UNIX" ]; then
+            ESP_MB=$(du -sm "$ESP_ARCHIVE_UNIX" | awk '{print $1}')
+          fi
+          BIN_MB=$(du -sm build/bin | awk '{print $1}')
+          echo "Saiz komponen installer: ESP32_7Z=${ESP_MB} MB, unpacked build/bin=${BIN_MB} MB"
+
+          ESP32_EMBEDDED=0
+          ESP32_COMPANION=0
+
+          if [ -f "$ESP_ARCHIVE_UNIX" ] && [ "$ESP_MB" -le 1320 ]; then
+            cat << EOF > "$EMBED_NSH"
+          !define MCS_EMBED_ESP32 1
+          !define MCS_ESP32_7Z_PATH "${ESP_ARCHIVE_WIN}"
+          EOF
+            echo "Membina MicroControlSim-Setup.exe dengan core & toolchain ESP32 terbina secara luar talian..."
+            if npx electron-builder --win nsis --publish never; then
+              SRC=$(find release -maxdepth 1 -type f -name "*.exe" | head -1)
+              if [ -n "$SRC" ]; then
+                EXE_BYTES=$(stat -c%s "$SRC")
+                EXE_MB=$((EXE_BYTES / 1024 / 1024))
+                echo "Saiz akhir .exe dengan ESP32 terbina: ${EXE_MB} MB"
+                if [ "$EXE_MB" -le 1960 ]; then
+                  ESP32_EMBEDDED=1
+                else
+                  echo "::warning::Saiz .exe (${EXE_MB} MB) menghampiri had 2 GB NSIS — bertukar ke mod arkib pendamping luar talian."
+                fi
+              fi
+            else
+              echo "::warning::Binaan NSIS dengan ESP32 terbina gagal (kemungkinan had 2 GB NSIS) — bertukar ke mod arkib pendamping luar talian."
+            fi
+          fi
+
+          if [ "$ESP32_EMBEDDED" != "1" ]; then
+            rm -f "$EMBED_NSH"
+            rm -rf release
+            echo "Membina MicroControlSim-Setup.exe tanpa embedding + menerbitkan esp32-toolchain-win64.7z sebagai aset pendamping luar talian..."
+            npx electron-builder --win nsis --publish never
+            if [ -f "$ESP_ARCHIVE_UNIX" ]; then
+              ESP32_COMPANION=1
+            fi
+          fi
+
+          rm -f "$EMBED_NSH"
+          echo "ESP32_EMBEDDED=$ESP32_EMBEDDED" >> "$GITHUB_ENV"
+          echo "ESP32_COMPANION=$ESP32_COMPANION" >> "$GITHUB_ENV"
+          echo "Status bundel ESP32 luar talian: embedded=$ESP32_EMBEDDED, companion=$ESP32_COMPANION"
 
       - name: Namakan semula installer & semak integriti
         run: |
@@ -689,8 +872,8 @@ jobs:
             }
             const mb = st.size / (1024 * 1024);
             console.log("Saiz installer Windows:", mb.toFixed(1), "MB");
-            if (st.size < 30 * 1024 * 1024 || st.size > 1200 * 1024 * 1024) {
-              throw new Error("Saiz installer di luar julat selamat NSIS (<1200 MB): " + mb.toFixed(1) + " MB");
+            if (st.size < 30 * 1024 * 1024 || st.size > 1990 * 1024 * 1024) {
+              throw new Error("Saiz installer di luar julat selamat NSIS (<1990 MB): " + mb.toFixed(1) + " MB");
             }
             const peOffset = dos.readUInt32LE(0x3c);
             const peHdr = Buffer.alloc(24);
@@ -774,17 +957,18 @@ jobs:
             echo "Amaran: 7z.exe penuh tidak ditemui; menggunakan semakan CRC32 + pemasangan Windows /S."
           fi
 
-          # Ujian pemasangan NSIS sebenar pada Windows (TANPA /NCRC) untuk memastikan CRCCheck & pengekstrakan lulus 100%
+          # Ujian pemasangan NSIS sebenar pada Windows (TANPA /NCRC) untuk memastikan CRCCheck & pengekstrakan luar talian lulus 100%
           VERIFY_DIR_UNIX="$(cygpath -u "${RUNNER_TEMP:-/tmp}")/mcs-nsis-verify"
           VERIFY_DIR_WIN="$(cygpath -w "$VERIFY_DIR_UNIX")"
-          rm -rf "$VERIFY_DIR_UNIX" || true
+          VERIFY_ESP_UNIX="$(cygpath -u "${LOCALAPPDATA}")/MicroControlSim/arduino-data/packages/esp32"
+          rm -rf "$VERIFY_DIR_UNIX" "$VERIFY_ESP_UNIX" || true
           powershell.exe -NoProfile -NonInteractive -Command "
             \$psi = New-Object System.Diagnostics.ProcessStartInfo;
             \$psi.FileName = (Resolve-Path '$EXE_NAME').Path;
             \$psi.Arguments = '/S /D=$VERIFY_DIR_WIN';
             \$psi.UseShellExecute = \$true;
             \$p = [System.Diagnostics.Process]::Start(\$psi);
-            if (-not \$p.WaitForExit(240000)) {
+            if (-not \$p.WaitForExit(480000)) {
               try { \$p.Kill() } catch {}
               throw 'Timeout semasa ujian pemasangan NSIS (/S)';
             }
@@ -794,19 +978,40 @@ jobs:
           "
           test -f "${VERIFY_DIR_UNIX}/MicroControlSim.exe" || { echo "GAGAL: MicroControlSim.exe tidak diekstrak oleh installer NSIS."; exit 1; }
           test -f "${VERIFY_DIR_UNIX}/resources/bin/arduino-cli.exe" || { echo "GAGAL: arduino-cli.exe tidak diekstrak oleh installer NSIS."; exit 1; }
-          rm -rf "$VERIFY_DIR_UNIX" || true
+          test -f "${VERIFY_DIR_UNIX}/resources/bin/7z/7z.exe" || { echo "GAGAL: 7z.exe tidak diekstrak oleh installer NSIS."; exit 1; }
+          if [ "${ESP32_EMBEDDED:-0}" = "1" ]; then
+            echo "Mengesahkan pengekstrakan luar talian core & toolchain esp32:esp32 selepas Setup..."
+            find "${VERIFY_ESP_UNIX}/hardware/esp32" -mindepth 2 -maxdepth 2 -name "platform.txt" | grep -q . || { echo "GAGAL: platform.txt ESP32 tidak dipasang secara luar talian oleh Setup."; exit 1; }
+            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -qi "xtensa" || { echo "GAGAL: toolchain xtensa-esp-elf tiada selepas Setup."; exit 1; }
+            ls -1 "${VERIFY_ESP_UNIX}/tools" | grep -qi "riscv32" || { echo "GAGAL: toolchain riscv32-esp-elf tiada selepas Setup."; exit 1; }
+            echo "LULUS: Core & toolchain esp32:esp32 dipasang 100% luar talian oleh MicroControlSim-Setup.exe!"
+          fi
+          rm -rf "$VERIFY_DIR_UNIX" "$VERIFY_ESP_UNIX" || true
           echo "Ujian pemasangan & CRC32 NSIS Windows sebenar LULUS untuk $EXE_NAME"
 
-          if command -v sha256sum >/dev/null 2>&1; then
-            sha256sum "$EXE_NAME" > "${EXE_NAME}.sha256"
-          else
-            node -e '
-            const fs = require("fs"), crypto = require("crypto");
-            const h = crypto.createHash("sha256").update(fs.readFileSync(process.env.EXE_NAME)).digest("hex");
-            fs.writeFileSync(process.env.EXE_NAME + ".sha256", `${h}  ${process.env.EXE_NAME}\n`);
-            '
-          fi
+          write_sha256() {
+            local TARGET="$1"
+            if command -v sha256sum >/dev/null 2>&1; then
+              sha256sum "$TARGET" > "${TARGET}.sha256"
+            else
+              node -e "
+              const fs = require('fs'), crypto = require('crypto');
+              const f = process.argv[1];
+              const h = crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+              fs.writeFileSync(f + '.sha256', h + '  ' + f + '\n');
+              " "$TARGET"
+            fi
+          }
+
+          write_sha256 "$EXE_NAME"
           cat "${EXE_NAME}.sha256" || true
+
+          if [ "${ESP32_COMPANION:-0}" = "1" ] && [ -f "build/esp32-offline/esp32-toolchain-win64.7z" ]; then
+            cp -f "build/esp32-offline/esp32-toolchain-win64.7z" "esp32-toolchain-win64.7z"
+            write_sha256 "esp32-toolchain-win64.7z"
+            cat "esp32-toolchain-win64.7z.sha256" || true
+            ls -lh esp32-toolchain-win64.7z esp32-toolchain-win64.7z.sha256
+          fi
 
       - name: Upload artifact EXE
         uses: actions/upload-artifact@v4
@@ -816,6 +1021,16 @@ jobs:
           path: |
             ${{ env.EXE_NAME }}
             ${{ env.EXE_NAME }}.sha256
+
+      - name: Upload artifact arkib pendamping luar talian ESP32 (jika melebihi had 2 GB NSIS)
+        if: env.ESP32_COMPANION == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: esp32-toolchain-win64.7z
+          compression-level: 0
+          path: |
+            esp32-toolchain-win64.7z
+            esp32-toolchain-win64.7z.sha256
 
   publish-release:
     needs: [resolve-version, build-apk, build-windows]
@@ -834,12 +1049,12 @@ jobs:
       - name: Muat turun APK & EXE
         uses: actions/download-artifact@v4
         with:
-          pattern: "MicroControlSim*"
           merge-multiple: true
 
       - name: Semak fail & sahkan SHA-256 untuk release
         run: |
           ls -lh *.apk *.exe *.sha256
+          ls -lh *.7z 2>/dev/null || true
           sha256sum -c *.sha256
 
       - name: Buang asset lama untuk versi ini (jika wujud)
@@ -873,6 +1088,11 @@ jobs:
             echo "Muat turun APK untuk Android, atau installer .exe untuk Windows."
             echo "Untuk kemas kini Android, pasang APK ini terus atas versi lama (tak perlu uninstall)."
             echo "Nota Windows: Muat turun fail \`MicroControlSim-Setup.exe\` terus dari bahagian **Releases** (bukan fail .zip dari tab Actions). Simpan (Save As) & jalankan dari Desktop atau C:\\Users\\<Nama>\\Downloads — jangan buka terus dari preview .zip / INetCache atau storan USB MTP telefon (mengelak ralat Windows \`Error 0x80004005\` / \`NSIS Error\`). Jika mengekstrak fail .zip dari Actions, gunakan **7-Zip** atau **WinRAR**."
+            if [ -f "esp32-toolchain-win64.7z" ]; then
+              echo "Nota ESP32 Luar Talian: Letakkan \`esp32-toolchain-win64.7z\` dalam folder yang sama dengan \`MicroControlSim-Setup.exe\` sebelum menjalankan Setup untuk pemasangan 100% luar talian tanpa internet."
+            else
+              echo "Nota ESP32 Luar Talian: Core & toolchain \`esp32:esp32\` sudah dibundel secara luar talian di dalam \`MicroControlSim-Setup.exe\` (tidak memerlukan internet semasa Setup)."
+            fi
             echo ""
             echo "### Semakan Integriti (SHA-256)"
             echo '```text'
@@ -890,6 +1110,7 @@ jobs:
           files: |
             *.apk
             *.exe
+            *.7z
             *.sha256
           make_latest: true
           body_path: release_notes.md

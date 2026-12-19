@@ -658,26 +658,8 @@ export function diagnoseBuildOrUploadFailure(
   const stage = context?.stage ?? 'COMPILE';
 
   const coreMatch = msg.match(/(?:Platform|Core)\s+['"]?([a-z0-9_-]+:[a-z0-9_-]+)['"]?/i);
-  if (coreMatch || /core.*not found|platform.*not installed|Core.*Belum dipasang/i.test(msg)) {
-    const missingCore =
-      coreMatch?.[1] ||
-      (context?.fqbn ? context.fqbn.split(':').slice(0, 2).join(':') : 'esp32:esp32');
-    return {
-      code: 'MISSING_CORE',
-      stage,
-      titleMs: `Core Board '${missingCore}' Belum Dipasang`,
-      titleEn: `Board Core '${missingCore}' Not Installed`,
-      rootCauseMs: `Toolchain rasmi untuk ${missingCore} belum dimuat turun ke dalam arduino-cli.`,
-      rootCauseEn: `Official toolchain core ${missingCore} is not installed yet in arduino-cli.`,
-      recoveryAction: 'INSTALL_CORE_RETRY',
-      recoveryLabelMs: `Pasang Core ${missingCore} & Cuba Semula`,
-      recoveryLabelEn: `Install Core ${missingCore} & Retry`,
-      missingCore,
-    };
-  }
-
   if (
-    /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|download failed|connection refused|connection reset|i\/o timeout/i.test(
+    /no such host|dial tcp|enotfound|eai_again|network is unreachable|no route to host|failed to resolve|tls handshake timeout|download failed|connection refused|connection reset|i\/o timeout|timeout awaiting response headers|no address associated|context deadline exceeded|socket hang up|econnreset|etimedout/i.test(
       msg
     )
   ) {
@@ -695,6 +677,24 @@ export function diagnoseBuildOrUploadFailure(
       recoveryLabelMs: 'Semak Internet / Pasang melalui Arduino IDE',
       recoveryLabelEn: 'Check Internet / Install via Arduino IDE',
       missingCore: coreHint,
+    };
+  }
+
+  if (coreMatch || /core.*not found|platform.*not installed|Core.*Belum dipasang/i.test(msg)) {
+    const missingCore =
+      coreMatch?.[1] ||
+      (context?.fqbn ? context.fqbn.split(':').slice(0, 2).join(':') : 'esp32:esp32');
+    return {
+      code: 'MISSING_CORE',
+      stage,
+      titleMs: `Core Board '${missingCore}' Belum Dipasang`,
+      titleEn: `Board Core '${missingCore}' Not Installed`,
+      rootCauseMs: `Toolchain rasmi untuk ${missingCore} belum dimuat turun ke dalam arduino-cli.`,
+      rootCauseEn: `Official toolchain core ${missingCore} is not installed yet in arduino-cli.`,
+      recoveryAction: 'INSTALL_CORE_RETRY',
+      recoveryLabelMs: `Pasang Core ${missingCore} & Cuba Semula`,
+      recoveryLabelEn: `Install Core ${missingCore} & Retry`,
+      missingCore,
     };
   }
 

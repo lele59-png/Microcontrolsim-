@@ -98,7 +98,7 @@
       "createStartMenuShortcut": true,
       "shortcutName": "MicroControlSim",
       "artifactName": "MicroControlSim-Setup.${ext}",
-      "include": "build/installer.nsh"
+      "include": "scripts/installer.nsh"
     }
   }
 }
