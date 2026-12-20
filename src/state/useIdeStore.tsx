@@ -6869,7 +6869,12 @@ export const IdeProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ),
         }));
       },
-      setShowBluetoothRemote: (show) => setState((s) => ({ ...s, showBluetoothRemote: show })),
+      setShowBluetoothRemote: (show) =>
+        setState((s) => ({
+          ...s,
+          showBluetoothRemote: show,
+          activeScreen: show ? 'BLUETOOTH_LAPTOP' : s.activeScreen === 'BLUETOOTH_LAPTOP' ? 'IDE' : s.activeScreen,
+        })),
       applyBtRemoteInput: (clientId, inputs, sensors) => {
         const vm = vmRef.current;
         if (vm) {

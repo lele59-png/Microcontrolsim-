@@ -175,14 +175,30 @@ export const ManagersSheet: React.FC = () => {
   const [showCoreHeaders, setShowCoreHeaders] = useState(false);
   const [previewCoreHeader, setPreviewCoreHeader] = useState<string | null>('WebServer.h');
   const [copiedCoreHeader, setCopiedCoreHeader] = useState(false);
+  const [registryCategory, setRegistryCategory] = useState<string>('ALL');
+  const [registryCompatOnly, setRegistryCompatOnly] = useState(false);
 
   const isMs = state.lang === 'ms';
 
+  const registryCategories = useMemo(() => {
+    const cats = new Set<string>(['ALL']);
+    for (const e of registryEntries) {
+      if (e.category) cats.add(e.category);
+    }
+    return Array.from(cats);
+  }, [registryEntries]);
+
   const matchingRegistryEntries = useMemo(() => {
-    const filtered = searchRegistryEntries(registryEntries, libSearch, 30);
-    if (libFilter === 'ALL') return filtered;
-    return filtered.filter((e) => e.simStatus === libFilter);
-  }, [registryEntries, libSearch, libFilter]);
+    const pool = registryEntries.filter((e) => {
+      if (registryCategory !== 'ALL' && e.category !== registryCategory) return false;
+      if (libFilter !== 'ALL' && e.simStatus !== libFilter) return false;
+      if (registryCompatOnly && !isLibraryCompatibleWithBoard(e.architectures, selectedBoard)) {
+        return false;
+      }
+      return true;
+    });
+    return searchRegistryEntries(pool, libSearch, 100);
+  }, [registryEntries, libSearch, libFilter, registryCategory, registryCompatOnly, selectedBoard]);
 
   const detectedHeaders = useMemo(() => {
     const combined = state.files.map((f) => f.content).join('\n');
@@ -658,8 +674,18 @@ export const ManagersSheet: React.FC = () => {
                     value={libSearch}
                     onChange={(e) => setLibSearch(e.target.value)}
                     placeholder={t.libsSearchPlaceholder}
-                    className="w-full h-9 pl-9 pr-3 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
+                    className="w-full h-9 pl-9 pr-8 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] text-xs"
                   />
+                  {libSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setLibSearch('')}
+                      aria-label={isMs ? 'Kosongkan carian' : 'Clear search'}
+                      className="absolute right-2 top-2 text-slate-400 hover:text-slate-200 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
                 <input
                   ref={zipInputRef}
@@ -1690,7 +1716,48 @@ export const ManagersSheet: React.FC = () => {
                 </div>
 
                 {showRegistryCatalog && (
-                  <div className="p-3 space-y-2">
+                  <div className="p-3 space-y-2.5">
+                    {/* Category & Board Compatibility Filters */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+                      <div className="flex flex-wrap items-center gap-1">
+                        {registryCategories.slice(0, 10).map((cat) => (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => setRegistryCategory(cat)}
+                            className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold cursor-pointer border transition-colors ${
+                              registryCategory === cat
+                                ? 'bg-indigo-600 text-white border-indigo-500'
+                                : 'bg-[var(--ide-panel-surface)] border-[var(--ide-border-subtle)] text-slate-600 dark:text-slate-300 hover:border-indigo-400'
+                            }`}
+                          >
+                            {cat === 'ALL' ? (isMs ? 'Semua Kategori' : 'All Categories') : cat}
+                          </button>
+                        ))}
+                      </div>
+                      <label className="flex items-center gap-1.5 text-[11px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={registryCompatOnly}
+                          onChange={(e) => setRegistryCompatOnly(e.target.checked)}
+                          className="accent-indigo-600"
+                        />
+                        <span>
+                          {isMs
+                            ? `Serasi ${selectedBoard.name}`
+                            : `Compatible with ${selectedBoard.name}`}
+                        </span>
+                      </label>
+                    </div>
+
+                    {matchingRegistryEntries.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-slate-500 border border-dashed border-[var(--ide-border-subtle)] rounded-lg">
+                        {isMs
+                          ? 'Tiada library sepadan dengan carian / kategori ini. Cuba kosongkan penapis atau tekan "Indeks Registry".'
+                          : 'No libraries match this search/filter. Try clearing filters or clicking "Registry Index".'}
+                      </div>
+                    ) : null}
+
                     {matchingRegistryEntries.map((entry) => {
                       const localMatch = state.libraries.find(
                         (l) =>
@@ -1768,37 +1835,48 @@ export const ManagersSheet: React.FC = () => {
                                 </option>
                               ))}
                             </select>
-                            <button
-                              type="button"
-                              disabled={registryBusy}
-                              onClick={async () => {
-                                const res = await installRegistryLibrary(entry, chosenVer);
-                                if (!res.ok && res.error) {
-                                  setLibMessage(res.error);
-                                } else if (res.ok) {
-                                  setLibMessage(
-                                    isMs
-                                      ? `${entry.name} v${chosenVer} berjaya dipasang ke folder libraries!`
-                                      : `Installed ${entry.name} v${chosenVer} to libraries folder!`
-                                  );
-                                }
-                              }}
-                              className={`min-h-7 py-1 px-3 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                                localMatch?.installed
-                                  ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
-                                  : 'bg-indigo-600 hover:bg-indigo-500 text-white'
-                              }`}
-                            >
-                              {localMatch?.installed
-                                ? localMatch.version === chosenVer
-                                  ? isMs
-                                    ? 'Pasang Semula'
-                                    : 'Reinstall'
-                                  : isMs
-                                  ? `Tukar v${chosenVer}`
-                                  : `Switch v${chosenVer}`
-                                : t.install}
-                            </button>
+                              {entry.releases[chosenVer]?.url && (
+                                <a
+                                  href={entry.releases[chosenVer].url}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  title={isMs ? 'Muat turun fail .ZIP' : 'Download .ZIP archive'}
+                                  className="min-h-7 px-2 rounded-md border border-[var(--ide-border-subtle)] bg-[var(--ide-editor-bg)] hover:border-indigo-400 text-[11px] flex items-center justify-center shrink-0"
+                                >
+                                  <Download className="w-3.5 h-3.5 text-indigo-400" />
+                                </a>
+                              )}
+                              <button
+                                type="button"
+                                disabled={registryBusy}
+                                onClick={async () => {
+                                  const res = await installRegistryLibrary(entry, chosenVer);
+                                  if (!res.ok && res.error) {
+                                    setLibMessage(res.error);
+                                  } else if (res.ok) {
+                                    setLibMessage(
+                                      isMs
+                                        ? `${entry.name} v${chosenVer} berjaya dipasang ke folder libraries!`
+                                        : `Installed ${entry.name} v${chosenVer} to libraries folder!`
+                                    );
+                                  }
+                                }}
+                                className={`min-h-7 py-1 px-3 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                                  localMatch?.installed
+                                    ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-600 dark:text-emerald-300'
+                                    : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+                                }`}
+                              >
+                                {localMatch?.installed
+                                  ? localMatch.version === chosenVer
+                                    ? isMs
+                                      ? 'Pasang Semula'
+                                      : 'Reinstall'
+                                    : isMs
+                                    ? `Tukar v${chosenVer}`
+                                    : `Switch v${chosenVer}`
+                                  : t.install}
+                              </button>
                           </div>
                         </div>
                       );

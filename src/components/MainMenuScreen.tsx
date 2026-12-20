@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowDown,
   ArrowUp,
+  Bluetooth,
   BookOpen,
   Bot,
   Check,
@@ -32,6 +33,7 @@ import {
   Puzzle,
   RefreshCw,
   Search,
+  Send,
   Settings,
   Sparkles,
   Trash2,
@@ -633,6 +635,34 @@ export const MainMenuScreen: React.FC = () => {
               </button>
             </>
           )}
+          <button
+            type="button"
+            onClick={() => setActiveScreen('BLUETOOTH_LAPTOP')}
+            title={
+              isMs
+                ? 'Buka Halaman Simulator Laptop & Bluetooth ESP32'
+                : 'Open Laptop & Bluetooth ESP32 Simulator Page'
+            }
+            aria-label={isMs ? 'Simulator Laptop Bluetooth' : 'Laptop Bluetooth Simulator'}
+            className="h-9 px-2.5 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/35 text-sky-600 dark:text-sky-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+          >
+            <Bluetooth className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">{isMs ? 'Laptop BT' : 'BT Laptop'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveScreen('TELEGRAM_BOT')}
+            title={
+              isMs
+                ? 'Buka Halaman Bot Telegram ESP32'
+                : 'Open ESP32 Telegram Bot Page'
+            }
+            aria-label={isMs ? 'Bot Telegram ESP32' : 'ESP32 Telegram Bot'}
+            className="h-9 px-2.5 rounded-lg bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/35 text-teal-600 dark:text-teal-300 text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap cursor-pointer shrink-0 transition-colors"
+          >
+            <Send className="w-4 h-4 shrink-0" />
+            <span className="hidden sm:inline">{isMs ? 'Telegram' : 'Telegram'}</span>
+          </button>
           <button
             type="button"
             onClick={() => setMainMenuSection('GITHUB')}

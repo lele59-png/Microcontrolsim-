@@ -4,7 +4,8 @@ import { CodeEditorPane } from './components/CodeEditorPane';
 import { HardwareUploadDialog } from './components/HardwareUploadDialog';
 import { HexInspectorModal } from './components/HexInspectorModal';
 import { ExportConfigModal } from './components/ExportConfigModal';
-import { BluetoothRemoteModal } from './components/BluetoothRemoteModal';
+import { BluetoothLaptopPage } from './components/BluetoothLaptopPage';
+import { Esp32TelegramBotPage } from './components/Esp32TelegramBotPage';
 import { IdeTopBar } from './components/IdeTopBar';
 import { MainMenuScreen } from './components/MainMenuScreen';
 import { ManagersSheet } from './components/ManagersSheet';
@@ -271,6 +272,10 @@ export const App: React.FC = () => {
     <div className="relative app-viewport flex flex-col overflow-hidden bg-[var(--ide-app-bg)] text-[var(--ide-fg)]">
       {state.activeScreen === 'AI_CHATBOT' && isElectronExe ? (
         <OllamaChatbotPage />
+      ) : state.activeScreen === 'BLUETOOTH_LAPTOP' ? (
+        <BluetoothLaptopPage />
+      ) : state.activeScreen === 'TELEGRAM_BOT' ? (
+        <Esp32TelegramBotPage />
       ) : state.activeScreen === 'MAIN_MENU' ? (
         <MainMenuScreen />
       ) : (
@@ -409,7 +414,6 @@ export const App: React.FC = () => {
       <HardwareUploadDialog />
       <HexInspectorModal />
       <ExportConfigModal />
-      <BluetoothRemoteModal />
       {isElectronExe && <OllamaAssistantModal />}
 
       {/* Unsaved Changes Prompt */}

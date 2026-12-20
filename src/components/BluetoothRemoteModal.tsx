@@ -148,7 +148,11 @@ function createSynthToneWavDataUrl(freqHz: number, durationSec = 2.0): string {
   return `data:audio/wav;base64,${btoa(bin)}`;
 }
 
-export const BluetoothRemoteModal: React.FC = () => {
+export interface BluetoothRemoteModalProps {
+  embedded?: boolean;
+}
+
+export const BluetoothRemoteModal: React.FC<BluetoothRemoteModalProps> = ({ embedded = false }) => {
   const {
     state,
     setShowBluetoothRemote,
@@ -161,7 +165,7 @@ export const BluetoothRemoteModal: React.FC = () => {
   } = useIde();
 
   const isMs = state.lang === 'ms';
-  const open = state.showBluetoothRemote;
+  const open = embedded || state.showBluetoothRemote;
   const platform = useMemo(() => getBtRuntimePlatform(), []);
   const defaultRole: 'TX' | 'HOST' = platform === 'WINDOWS_ELECTRON' ? 'HOST' : 'TX';
 
@@ -1112,8 +1116,20 @@ export const BluetoothRemoteModal: React.FC = () => {
   ];
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4">
-      <div className="w-full max-w-5xl max-h-[93vh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[var(--ide-fg)] shadow-2xl flex flex-col overflow-hidden">
+    <div
+      className={
+        embedded
+          ? 'w-full h-full flex flex-col min-h-0 overflow-hidden bg-[var(--ide-panel-surface)] text-[var(--ide-fg)]'
+          : 'fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-2 sm:p-4'
+      }
+    >
+      <div
+        className={
+          embedded
+            ? 'w-full h-full flex flex-col min-h-0 overflow-hidden'
+            : 'w-full max-w-5xl max-h-[93vh] rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-[var(--ide-fg)] shadow-2xl flex flex-col overflow-hidden'
+        }
+      >
         {/* Header */}
         <div className="px-4 py-3 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2.5">
@@ -1140,7 +1156,7 @@ export const BluetoothRemoteModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setRole('TX')}
-                className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                   role === 'TX' ? 'bg-[var(--ide-accent)] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
               >
@@ -1150,7 +1166,7 @@ export const BluetoothRemoteModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setRole('HOST')}
-                className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                   role === 'HOST' ? 'bg-[var(--ide-accent)] text-white' : 'opacity-70 hover:opacity-100'
                 }`}
               >
@@ -1159,14 +1175,16 @@ export const BluetoothRemoteModal: React.FC = () => {
               </button>
             </div>
 
-            <button
-              type="button"
-              onClick={() => setShowBluetoothRemote(false)}
-              className="p-1.5 rounded-lg hover:bg-black/15 dark:hover:bg-white/10 cursor-pointer"
-              aria-label="Close"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {!embedded && (
+              <button
+                type="button"
+                onClick={() => setShowBluetoothRemote(false)}
+                className="p-1.5 rounded-lg hover:bg-black/15 dark:hover:bg-white/10 cursor-pointer"
+                aria-label="Close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 

@@ -119,6 +119,72 @@ function getElectronBt(): ElectronBtRemoteBridge | null {
   return w.electronBtRemote?.isElectron ? w.electronBtRemote : null;
 }
 
+interface MinimalBleCharacteristic {
+  uuid: string;
+  properties?: { write?: boolean; writeWithoutResponse?: boolean; notify?: boolean };
+  value?: DataView;
+  writeValue: (data: BufferSource) => Promise<void>;
+  writeValueWithoutResponse?: (data: BufferSource) => Promise<void>;
+  startNotifications: () => Promise<MinimalBleCharacteristic>;
+  addEventListener: (type: string, listener: (ev: Event) => void) => void;
+}
+
+interface MinimalBleService {
+  uuid: string;
+  getCharacteristic: (uuid: string) => Promise<MinimalBleCharacteristic>;
+  getCharacteristics: () => Promise<MinimalBleCharacteristic[]>;
+}
+
+interface MinimalBleServer {
+  connected: boolean;
+  connect: () => Promise<MinimalBleServer>;
+  disconnect: () => void;
+  getPrimaryService: (uuid: string) => Promise<MinimalBleService>;
+  getPrimaryServices: () => Promise<MinimalBleService[]>;
+}
+
+interface MinimalBleDevice {
+  id: string;
+  name?: string;
+  gatt?: MinimalBleServer;
+  addEventListener: (type: string, listener: () => void) => void;
+}
+
+interface MinimalNavigatorBluetooth {
+  requestDevice: (opts: {
+    acceptAllDevices?: boolean;
+    optionalServices?: string[];
+  }) => Promise<MinimalBleDevice>;
+}
+
+const BLE_UART_SERVICES = [
+  '6e400001-b5a3-f393-e0a9-e50e24dcca9e', // Nordic UART Service (NUS / ESP32 BLE UART)
+  '0000ffe0-0000-1000-8000-00805f9b34fb', // HM-10 / CC2541 / ESP32 AT BLE
+  '4fafc201-1fb5-459e-8fcc-c5c9c331914b', // Common ESP32 sketch custom service
+];
+
+const BLE_UART_RX_CHARS = [
+  '6e400002-b5a3-f393-e0a9-e50e24dcca9e',
+  '0000ffe1-0000-1000-8000-00805f9b34fb',
+  'beb5483e-36e1-4688-b7f5-ea07361b26a8',
+];
+
+const BLE_UART_TX_CHARS = [
+  '6e400003-b5a3-f393-e0a9-e50e24dcca9e',
+  '0000ffe1-0000-1000-8000-00805f9b34fb',
+  'beb5483e-36e1-4688-b7f5-ea07361b26a8',
+];
+
+function getNavigatorBluetooth(): MinimalNavigatorBluetooth | null {
+  if (typeof navigator === 'undefined') return null;
+  const nav = navigator as unknown as { bluetooth?: MinimalNavigatorBluetooth };
+  return nav.bluetooth ?? null;
+}
+
+export function isWebBluetoothSupported(): boolean {
+  return Boolean(getNavigatorBluetooth());
+}
+
 export function getBtRuntimePlatform(): 'ANDROID_CAPACITOR' | 'WINDOWS_ELECTRON' | 'WEB_LOOPBACK' {
   if (Capacitor.isNativePlatform()) return 'ANDROID_CAPACITOR';
   if (getElectronBt()) return 'WINDOWS_ELECTRON';
@@ -176,6 +242,8 @@ export class BluetoothRemoteClientController {
   private electronUnsub: (() => void) | null = null;
   private bc: BroadcastChannel | null = null;
   private ws: WebSocket | null = null;
+  private bleDevice: MinimalBleDevice | null = null;
+  private bleWriteChar: MinimalBleCharacteristic | null = null;
   private streamParsers = new Map<string, BtFrameStreamParser>();
   private clientsMap = new Map<string, BtRemoteClientInfo>();
   private seq = 1;
@@ -694,15 +762,161 @@ export class BluetoothRemoteClientController {
       return;
     }
 
+    // Real Web Bluetooth (BLE UART) on desktop/mobile Chrome, Edge, Opera
+    if (transport === 'BLE' && !BluetoothRemoteNative) {
+      const webBt = getNavigatorBluetooth();
+      if (!webBt) {
+        throw new Error(
+          'Pelayar ini tidak menyokong Web Bluetooth. Sila guna Chrome/Edge (HTTPS) atau mod Virtual / Wi-Fi WS.'
+        );
+      }
+      const dev = await webBt.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: BLE_UART_SERVICES,
+      });
+      if (!dev.gatt) {
+        throw new Error('Peranti BLE ini tidak menyokong sambungan GATT.');
+      }
+      const server = await dev.gatt.connect();
+      let writeChar: MinimalBleCharacteristic | null = null;
+      let notifyChar: MinimalBleCharacteristic | null = null;
+
+      for (const svcUuid of BLE_UART_SERVICES) {
+        try {
+          const svc = await server.getPrimaryService(svcUuid);
+          for (const rxUuid of BLE_UART_RX_CHARS) {
+            try {
+              const ch = await svc.getCharacteristic(rxUuid);
+              writeChar = ch;
+              break;
+            } catch {
+              // continue
+            }
+          }
+          for (const txUuid of BLE_UART_TX_CHARS) {
+            try {
+              const ch = await svc.getCharacteristic(txUuid);
+              notifyChar = ch;
+              break;
+            } catch {
+              // continue
+            }
+          }
+          if (writeChar) break;
+        } catch {
+          // try next UART UUID
+        }
+      }
+
+      if (!writeChar) {
+        // Fallback: inspect primary services for any writable/notifiable characteristic
+        const svcs = await server.getPrimaryServices().catch(() => []);
+        for (const svc of svcs) {
+          const chars = await svc.getCharacteristics().catch(() => []);
+          for (const ch of chars) {
+            if (!writeChar && (ch.properties?.write || ch.properties?.writeWithoutResponse)) {
+              writeChar = ch;
+            }
+            if (!notifyChar && ch.properties?.notify) {
+              notifyChar = ch;
+            }
+          }
+        }
+      }
+
+      if (!writeChar) {
+        server.disconnect();
+        throw new Error(
+          'Servis UART BLE tidak ditemui pada peranti ini (guna Nordic UART 6E400001 atau HM-10 FFE0).'
+        );
+      }
+
+      if (notifyChar) {
+        const decoder = new TextDecoder();
+        notifyChar.addEventListener('characteristicvaluechanged', (ev: Event) => {
+          const target = ev.target as unknown as MinimalBleCharacteristic | null;
+          if (!target?.value) return;
+          const chunk = decoder.decode(target.value);
+          if (chunk) this.handleIncomingChunk(dev.id || 'ble_esp32', chunk, 'BLE', 'TX');
+        });
+        await notifyChar.startNotifications().catch(() => undefined);
+      }
+
+      dev.addEventListener('gattserverdisconnected', () => {
+        const wasConnected = this.txConnected;
+        this.bleWriteChar = null;
+        this.bleDevice = null;
+        this.txConnected = false;
+        this.stopHeartbeatLoop();
+        if (wasConnected) {
+          this.callbacks.onTxConnectionChanged?.({
+            connected: false,
+            transport: 'BLE',
+            address: dev.id,
+            name: dev.name || 'ESP32 BLE',
+            reason: 'BLE device disconnected',
+          });
+        }
+      });
+
+      this.bleDevice = dev;
+      this.bleWriteChar = writeChar;
+      this.txConnected = true;
+      this.txTransport = 'BLE';
+      this.reconnectAttempts = 0;
+      const devName = dev.name || address || 'ESP32 BLE';
+      this.clientsMap.set(dev.id || 'ble_esp32', {
+        clientId: dev.id || 'ble_esp32',
+        name: devName,
+        address: dev.id || 'BLE',
+        transport: 'BLE',
+        mode,
+        connectedAt: Date.now(),
+        lastHeartbeatAt: Date.now(),
+        latencyMs: 0,
+        rxPackets: 0,
+        txPackets: 0,
+      });
+      this.callbacks.onTxConnectionChanged?.({
+        connected: true,
+        transport: 'BLE',
+        address: dev.id,
+        name: devName,
+      });
+      this.emitHostClients();
+      this.startHeartbeatLoop();
+      return;
+    }
+
+    if (transport === 'RFCOMM' && !BluetoothRemoteNative) {
+      throw new Error(
+        'Bluetooth Classic (RFCOMM) hanya tersedia pada APK Android. Di pelayar web, gunakan mod BLE (Web Bluetooth), Wi-Fi WS atau Virtual.'
+      );
+    }
+
     // Virtual Mode (zero hardware required — loopback inside same app or across tabs)
+    const peerName = address || 'Virtual ESP32 Lab';
     this.txConnected = true;
     this.hostRunning = true;
+    this.clientsMap.set('virtual_local', {
+      clientId: 'virtual_local',
+      name: `Telefon TX (${this.txDeviceId})`,
+      address: 'VIRTUAL-BUS',
+      transport: 'VIRTUAL',
+      mode,
+      connectedAt: Date.now(),
+      lastHeartbeatAt: Date.now(),
+      latencyMs: 1,
+      rxPackets: 0,
+      txPackets: 0,
+    });
     this.callbacks.onTxConnectionChanged?.({
       connected: true,
       transport: 'VIRTUAL',
       address: address || 'VIRTUAL-ESP32-HOST',
-      name: address || 'Virtual ESP32 Lab',
+      name: peerName,
     });
+    this.emitHostClients();
     this.startHeartbeatLoop();
     await this.sendFromTx(
       createBtPacket('PAIR_REQ', this.txDeviceId, this.nextSeq(), { platform: 'VIRTUAL_MODE' }, mode)
@@ -730,6 +944,17 @@ export class BluetoothRemoteClientController {
       }
       this.ws = null;
     }
+    if (this.bleDevice?.gatt?.connected) {
+      try {
+        this.bleDevice.gatt.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.bleDevice = null;
+    this.bleWriteChar = null;
+    this.clientsMap.delete('virtual_local');
+    this.emitHostClients();
     if (BluetoothRemoteNative) {
       await BluetoothRemoteNative.disconnect().catch(() => undefined);
     }
@@ -752,6 +977,21 @@ export class BluetoothRemoteClientController {
     if ((this.txTransport === 'RFCOMM' || this.txTransport === 'BLE') && BluetoothRemoteNative) {
       if (!this.txConnected) return;
       await BluetoothRemoteNative.sendPacket({ data: frame });
+      return;
+    }
+    if (this.txTransport === 'BLE' && this.bleWriteChar) {
+      if (!this.txConnected) return;
+      const encoder = new TextEncoder();
+      const bytes = encoder.encode(frame);
+      const chunkSize = 20;
+      for (let i = 0; i < bytes.length; i += chunkSize) {
+        const chunk = bytes.slice(i, i + chunkSize);
+        if (this.bleWriteChar.writeValueWithoutResponse && this.bleWriteChar.properties?.writeWithoutResponse) {
+          await this.bleWriteChar.writeValueWithoutResponse(chunk);
+        } else {
+          await this.bleWriteChar.writeValue(chunk);
+        }
+      }
       return;
     }
     if (this.txConnected) {
@@ -993,6 +1233,15 @@ export class BluetoothRemoteClientController {
       }
       this.ws = null;
     }
+    if (this.bleDevice?.gatt?.connected) {
+      try {
+        this.bleDevice.gatt.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    this.bleDevice = null;
+    this.bleWriteChar = null;
     for (const [, pend] of this.pendingAcks.entries()) {
       window.clearTimeout(pend.timer);
       pend.resolve(false);
