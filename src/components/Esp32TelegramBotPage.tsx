@@ -14,10 +14,12 @@ import {
   FileCode2,
   Home,
   Lightbulb,
+  Pencil,
   Play,
   Plus,
   Power,
   RefreshCw,
+  Save,
   Send,
   ShieldCheck,
   Sliders,
@@ -25,6 +27,7 @@ import {
   Thermometer,
   Trash2,
   Wifi,
+  X,
   Zap,
 } from 'lucide-react';
 import { useIde } from '../state/useIdeStore';
@@ -48,7 +51,7 @@ interface TelegramMessage {
 
 interface CustomBotCommand {
   id: string;
-  command: string; // e.g. /led1_on
+  command: string; // e.g. /led_on
   descriptionMs: string;
   descriptionEn: string;
   gpio: number;
@@ -56,7 +59,61 @@ interface CustomBotCommand {
   replyMs: string;
   replyEn: string;
   builtin?: boolean;
+  showInMenu?: boolean;
 }
+
+const CUSTOM_CMDS_STORAGE_KEY = 'microcontrolsim_tg_custom_cmds_v1';
+
+const COMMAND_PRESETS: Array<{
+  command: string;
+  gpio: number;
+  action: CustomBotCommand['action'];
+  replyMs: string;
+  replyEn: string;
+}> = [
+  {
+    command: '/led_on',
+    gpio: 23,
+    action: 'HIGH',
+    replyMs: 'LED utama (GPIO 23) telah DIHIDUPKAN.',
+    replyEn: 'Main LED (GPIO 23) turned ON.',
+  },
+  {
+    command: '/led_off',
+    gpio: 23,
+    action: 'LOW',
+    replyMs: 'LED utama (GPIO 23) telah DIPADAMKAN.',
+    replyEn: 'Main LED (GPIO 23) turned OFF.',
+  },
+  {
+    command: '/sensor_read',
+    gpio: 0,
+    action: 'SENSOR',
+    replyMs: 'Membaca data sensor ESP32...',
+    replyEn: 'Reading ESP32 sensor telemetry...',
+  },
+  {
+    command: '/kipas_on',
+    gpio: 19,
+    action: 'HIGH',
+    replyMs: 'Kipas (Relay 1 / GPIO 19) telah DIHIDUPKAN.',
+    replyEn: 'Fan (Relay 1 / GPIO 19) turned ON.',
+  },
+  {
+    command: '/kipas_off',
+    gpio: 19,
+    action: 'LOW',
+    replyMs: 'Kipas (Relay 1 / GPIO 19) telah DIPADAMKAN.',
+    replyEn: 'Fan (Relay 1 / GPIO 19) turned OFF.',
+  },
+  {
+    command: '/status',
+    gpio: 0,
+    action: 'STATUS',
+    replyMs: 'Menunjukkan status semasa GPIO ESP32.',
+    replyEn: 'Showing current ESP32 GPIO status.',
+  },
+];
 
 interface EspBotOutputs {
   led1: boolean; // GPIO 23
@@ -87,6 +144,42 @@ const DEFAULT_OUTPUTS: EspBotOutputs = {
 };
 
 const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
+  {
+    id: 'cmd_led_on',
+    command: '/led_on',
+    descriptionMs: 'Hidupkan LED Utama (GPIO 23)',
+    descriptionEn: 'Turn ON Main LED (GPIO 23)',
+    gpio: 23,
+    action: 'HIGH',
+    replyMs: 'LED utama (GPIO 23) telah DIHIDUPKAN.',
+    replyEn: 'Main LED (GPIO 23) turned ON.',
+    builtin: true,
+    showInMenu: true,
+  },
+  {
+    id: 'cmd_led_off',
+    command: '/led_off',
+    descriptionMs: 'Padamkan LED Utama (GPIO 23)',
+    descriptionEn: 'Turn OFF Main LED (GPIO 23)',
+    gpio: 23,
+    action: 'LOW',
+    replyMs: 'LED utama (GPIO 23) telah DIPADAMKAN.',
+    replyEn: 'Main LED (GPIO 23) turned OFF.',
+    builtin: true,
+    showInMenu: true,
+  },
+  {
+    id: 'cmd_sensor_read',
+    command: '/sensor_read',
+    descriptionMs: 'Baca semua data sensor ESP32 (DHT22, SR04, PIR)',
+    descriptionEn: 'Read all ESP32 sensor values (DHT22, SR04, PIR)',
+    gpio: 0,
+    action: 'SENSOR',
+    replyMs: 'Bacaan sensor ESP32 terkini dihantar.',
+    replyEn: 'Latest ESP32 sensor readings sent.',
+    builtin: true,
+    showInMenu: true,
+  },
   {
     id: 'cmd_led1_on',
     command: '/led1_on',
@@ -119,6 +212,7 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'LED 2 (GPIO 22) telah DIHIDUPKAN.',
     replyEn: 'LED 2 (GPIO 22) turned ON.',
     builtin: true,
+    showInMenu: true,
   },
   {
     id: 'cmd_led2_off',
@@ -130,6 +224,7 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'LED 2 (GPIO 22) telah DIPADAMKAN.',
     replyEn: 'LED 2 (GPIO 22) turned OFF.',
     builtin: true,
+    showInMenu: true,
   },
   {
     id: 'cmd_led3_on',
@@ -163,6 +258,7 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'RELAY 1 (GPIO 19) = ON.',
     replyEn: 'RELAY 1 (GPIO 19) = ON.',
     builtin: true,
+    showInMenu: true,
   },
   {
     id: 'cmd_r1_off',
@@ -174,6 +270,7 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'RELAY 1 (GPIO 19) = OFF.',
     replyEn: 'RELAY 1 (GPIO 19) = OFF.',
     builtin: true,
+    showInMenu: true,
   },
   {
     id: 'cmd_r2_on',
@@ -207,6 +304,7 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'BUZZER (GPIO 25) sedang berbunyi.',
     replyEn: 'BUZZER (GPIO 25) is ON.',
     builtin: true,
+    showInMenu: true,
   },
   {
     id: 'cmd_bz_off',
@@ -218,29 +316,65 @@ const DEFAULT_CUSTOM_COMMANDS: CustomBotCommand[] = [
     replyMs: 'BUZZER (GPIO 25) telah disenyapkan.',
     replyEn: 'BUZZER (GPIO 25) is OFF.',
     builtin: true,
+    showInMenu: true,
   },
 ];
 
-const QUICK_MENU_BUTTONS: TelegramInlineBtn[][] = [
-  [
-    { label: 'LED1 ON', command: '/led1_on' },
-    { label: 'LED1 OFF', command: '/led1_off' },
-    { label: 'LED2 ON', command: '/led2_on' },
-    { label: 'LED2 OFF', command: '/led2_off' },
-  ],
-  [
-    { label: 'RELAY1 ON', command: '/relay1_on' },
-    { label: 'RELAY1 OFF', command: '/relay1_off' },
-    { label: 'BUZZER ON', command: '/buzzer_on' },
-    { label: 'BUZZER OFF', command: '/buzzer_off' },
-  ],
-  [
-    { label: 'Status GPIO', command: '/status' },
-    { label: 'Baca Sensor', command: '/sensor' },
-    { label: 'Semua ON', command: '/all_on' },
-    { label: 'Semua OFF', command: '/all_off' },
-  ],
-];
+function isPinAction(action: CustomBotCommand['action']): boolean {
+  return action === 'HIGH' || action === 'LOW' || action === 'TOGGLE';
+}
+
+function loadSavedCommands(): CustomBotCommand[] {
+  try {
+    const raw = window.localStorage.getItem(CUSTOM_CMDS_STORAGE_KEY);
+    if (!raw) return DEFAULT_CUSTOM_COMMANDS;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_CUSTOM_COMMANDS;
+    const valid = parsed.filter(
+      (item): item is CustomBotCommand =>
+        Boolean(item) &&
+        typeof item === 'object' &&
+        typeof (item as CustomBotCommand).command === 'string' &&
+        typeof (item as CustomBotCommand).action === 'string'
+    );
+    if (valid.length === 0) return DEFAULT_CUSTOM_COMMANDS;
+    // Ensure essential defaults (/led_on, /led_off, /sensor_read) exist if upgrading
+    const existing = new Set(valid.map((c) => c.command.toLowerCase()));
+    const required = DEFAULT_CUSTOM_COMMANDS.filter(
+      (d) =>
+        (d.command === '/led_on' || d.command === '/led_off' || d.command === '/sensor_read') &&
+        !existing.has(d.command)
+    );
+    return [...required, ...valid];
+  } catch {
+    return DEFAULT_CUSTOM_COMMANDS;
+  }
+}
+
+function buildQuickMenuButtons(cmds: CustomBotCommand[]): TelegramInlineBtn[][] {
+  const menuItems: TelegramInlineBtn[] = cmds
+    .filter((c) => c.showInMenu)
+    .map((c) => ({
+      label: c.command.replace(/^\//, '').toUpperCase().replace(/_/g, ' '),
+      command: c.command,
+    }));
+
+  const existingCmds = new Set(cmds.filter((c) => c.showInMenu).map((c) => c.command.toLowerCase()));
+  if (!existingCmds.has('/status')) {
+    menuItems.push({ label: 'STATUS GPIO', command: '/status' });
+  }
+  if (!existingCmds.has('/sensor_read') && !existingCmds.has('/sensor')) {
+    menuItems.push({ label: 'SENSOR READ', command: '/sensor_read' });
+  }
+  menuItems.push({ label: 'ALL ON', command: '/all_on' });
+  menuItems.push({ label: 'ALL OFF', command: '/all_off' });
+
+  const rows: TelegramInlineBtn[][] = [];
+  for (let i = 0; i < menuItems.length; i += 4) {
+    rows.push(menuItems.slice(i, i + 4));
+  }
+  return rows;
+}
 
 function formatClock(ts: number): string {
   const d = new Date(ts);
@@ -278,12 +412,31 @@ export const Esp32TelegramBotPage: React.FC = () => {
   const outputsRef = useRef<EspBotOutputs>(outputs);
   const [telemetry, setTelemetry] = useState<BtRemoteTelemetrySnapshot | null>(null);
 
-  // Custom commands
-  const [commands, setCommands] = useState<CustomBotCommand[]>(DEFAULT_CUSTOM_COMMANDS);
+  // Custom commands (persisted in localStorage)
+  const [commands, setCommands] = useState<CustomBotCommand[]>(() => loadSavedCommands());
   const [newCmdName, setNewCmdName] = useState('/kipas_on');
   const [newCmdGpio, setNewCmdGpio] = useState(19);
-  const [newCmdAction, setNewCmdAction] = useState<'HIGH' | 'LOW' | 'TOGGLE'>('HIGH');
+  const [newCmdAction, setNewCmdAction] = useState<CustomBotCommand['action']>('HIGH');
   const [newCmdReply, setNewCmdReply] = useState('Kipas berjaya dihidupkan!');
+  const [newCmdShowInMenu, setNewCmdShowInMenu] = useState(true);
+  const [editingCmdId, setEditingCmdId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<{
+    command: string;
+    gpio: number;
+    action: CustomBotCommand['action'];
+    reply: string;
+    showInMenu: boolean;
+  } | null>(null);
+
+  const quickMenuButtons = useMemo(() => buildQuickMenuButtons(commands), [commands]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CUSTOM_CMDS_STORAGE_KEY, JSON.stringify(commands));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [commands]);
 
   // Auto-alerts
   const [alertTempThreshold, setAlertTempThreshold] = useState(32);
@@ -297,9 +450,9 @@ export const Esp32TelegramBotPage: React.FC = () => {
       sender: 'BOT',
       ts: Date.now(),
       text: isMs
-        ? 'Selamat datang ke Bot Telegram ESP32! Tekan butang di bawah atau taip /start, /status, /sensor, /led1_on.'
-        : 'Welcome to ESP32 Telegram Bot! Tap a button below or type /start, /status, /sensor, /led1_on.',
-      buttons: QUICK_MENU_BUTTONS,
+        ? 'Selamat datang ke Bot Telegram ESP32! Tekan butang di bawah atau taip /start, /led_on, /led_off, /sensor_read, /status.'
+        : 'Welcome to ESP32 Telegram Bot! Tap a button below or type /start, /led_on, /led_off, /sensor_read, /status.',
+      buttons: buildQuickMenuButtons(loadSavedCommands()),
     },
   ]);
   const [chatInput, setChatInput] = useState('');
@@ -407,17 +560,72 @@ export const Esp32TelegramBotPage: React.FC = () => {
       if (cmdRaw === '/start' || cmdRaw === '/menu' || cmdRaw === '/help') {
         return {
           reply: isMs
-            ? `Hai! Saya @${botUsername}.\nGunakan butang di bawah atau taip arahan seperti /status, /sensor, /led1_on, /relay1_on, /all_off, /reboot.`
-            : `Hi! I'm @${botUsername}.\nUse the buttons below or send commands like /status, /sensor, /led1_on, /relay1_on, /all_off, /reboot.`,
-          buttons: QUICK_MENU_BUTTONS,
+            ? `Hai! Saya @${botUsername}.\nGunakan butang di bawah atau taip arahan seperti /led_on, /led_off, /sensor_read, /status, /relay1_on, /all_off, /reboot.`
+            : `Hi! I'm @${botUsername}.\nUse the buttons below or send commands like /led_on, /led_off, /sensor_read, /status, /relay1_on, /all_off, /reboot.`,
+          buttons: quickMenuButtons,
+        };
+      }
+
+      // Check configured / custom commands table first so user edits override defaults
+      const matched = commands.find((c) => c.command.toLowerCase() === cmdRaw);
+      if (matched) {
+        if (matched.action === 'STATUS') {
+          return { reply: statusText(), buttons: quickMenuButtons };
+        }
+        if (matched.action === 'SENSOR') {
+          return { reply: sensorText() };
+        }
+        if (matched.action === 'ALL_ON') {
+          next.led1 = true;
+          next.led2 = true;
+          next.led3 = true;
+          next.relay1 = true;
+          next.relay2 = true;
+          next.buzzer = true;
+          setOutputs(next);
+          syncOutputsToVm(next);
+          return {
+            reply: isMs ? matched.replyMs : matched.replyEn,
+            buttons: quickMenuButtons,
+          };
+        }
+        if (matched.action === 'ALL_OFF') {
+          next.led1 = false;
+          next.led2 = false;
+          next.led3 = false;
+          next.relay1 = false;
+          next.relay2 = false;
+          next.buzzer = false;
+          setOutputs(next);
+          syncOutputsToVm(next);
+          return {
+            reply: isMs ? matched.replyMs : matched.replyEn,
+            buttons: quickMenuButtons,
+          };
+        }
+
+        const applyPin = (pin: number, action: CustomBotCommand['action']) => {
+          const toggle = (v: boolean) => (action === 'HIGH' ? true : action === 'LOW' ? false : !v);
+          if (pin === 23) next.led1 = toggle(next.led1);
+          else if (pin === 22) next.led2 = toggle(next.led2);
+          else if (pin === 21) next.led3 = toggle(next.led3);
+          else if (pin === 19) next.relay1 = toggle(next.relay1);
+          else if (pin === 18) next.relay2 = toggle(next.relay2);
+          else if (pin === 25) next.buzzer = toggle(next.buzzer);
+        };
+        applyPin(matched.gpio, matched.action);
+        setOutputs(next);
+        syncOutputsToVm(next);
+        return {
+          reply: isMs ? matched.replyMs : matched.replyEn,
         };
       }
 
       if (cmdRaw === '/status') {
-        return { reply: statusText(), buttons: QUICK_MENU_BUTTONS };
+        return { reply: statusText(), buttons: quickMenuButtons };
       }
 
-      if (cmdRaw === '/sensor') {
+      if (cmdRaw === '/sensor' || cmdRaw === '/sensor_read') {
         return { reply: sensorText() };
       }
 
@@ -432,7 +640,7 @@ export const Esp32TelegramBotPage: React.FC = () => {
         syncOutputsToVm(next);
         return {
           reply: isMs ? 'Semua output ESP32 (LED, Relay, Buzzer) = ON.' : 'All ESP32 outputs = ON.',
-          buttons: QUICK_MENU_BUTTONS,
+          buttons: quickMenuButtons,
         };
       }
 
@@ -449,7 +657,7 @@ export const Esp32TelegramBotPage: React.FC = () => {
           reply: isMs
             ? 'Semua output ESP32 (LED, Relay, Buzzer) = OFF.'
             : 'All ESP32 outputs = OFF.',
-          buttons: QUICK_MENU_BUTTONS,
+          buttons: quickMenuButtons,
         };
       }
 
@@ -479,34 +687,14 @@ export const Esp32TelegramBotPage: React.FC = () => {
         }
       }
 
-      // Check configured / custom commands table
-      const matched = commands.find((c) => c.command.toLowerCase() === cmdRaw);
-      if (matched) {
-        const applyPin = (pin: number, action: CustomBotCommand['action']) => {
-          const toggle = (v: boolean) => (action === 'HIGH' ? true : action === 'LOW' ? false : !v);
-          if (pin === 23) next.led1 = toggle(next.led1);
-          else if (pin === 22) next.led2 = toggle(next.led2);
-          else if (pin === 21) next.led3 = toggle(next.led3);
-          else if (pin === 19) next.relay1 = toggle(next.relay1);
-          else if (pin === 18) next.relay2 = toggle(next.relay2);
-          else if (pin === 25) next.buzzer = toggle(next.buzzer);
-        };
-        applyPin(matched.gpio, matched.action);
-        setOutputs(next);
-        syncOutputsToVm(next);
-        return {
-          reply: isMs ? matched.replyMs : matched.replyEn,
-        };
-      }
-
       return {
         reply: isMs
           ? `Arahan '${cmdRaw}' tidak dikenali. Taip /help untuk senarai arahan.`
           : `Unknown command '${cmdRaw}'. Type /help to see available commands.`,
-        buttons: QUICK_MENU_BUTTONS,
+        buttons: quickMenuButtons,
       };
     },
-    [botUsername, commands, isMs, selectedBoard?.id, syncOutputsToVm, telemetry]
+    [botUsername, commands, isMs, quickMenuButtons, selectedBoard?.id, syncOutputsToVm, telemetry]
   );
 
   const sendLiveTelegramMessage = useCallback(
@@ -684,34 +872,117 @@ export const Esp32TelegramBotPage: React.FC = () => {
 
   const handleAddCustomCommand = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = newCmdName.trim().toLowerCase();
+    const cleaned = newCmdName.trim().toLowerCase().replace(/\s+/g, '_');
     if (!cleaned) return;
     const normalized = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+    const desc = isPinAction(newCmdAction)
+      ? `GPIO ${newCmdGpio} → ${newCmdAction}`
+      : newCmdAction;
     const entry: CustomBotCommand = {
       id: `custom_${Date.now()}`,
       command: normalized,
-      descriptionMs: `GPIO ${newCmdGpio} → ${newCmdAction}`,
-      descriptionEn: `GPIO ${newCmdGpio} → ${newCmdAction}`,
-      gpio: newCmdGpio,
+      descriptionMs: desc,
+      descriptionEn: desc,
+      gpio: isPinAction(newCmdAction) ? newCmdGpio : 0,
       action: newCmdAction,
       replyMs: newCmdReply.trim() || `${normalized} dilaksanakan.`,
       replyEn: newCmdReply.trim() || `${normalized} executed.`,
+      showInMenu: newCmdShowInMenu,
     };
-    setCommands((prev) => [...prev.filter((c) => c.command !== normalized), entry]);
+    setCommands((prev) => [...prev.filter((c) => c.command.toLowerCase() !== normalized), entry]);
     setNewCmdName('');
+  };
+
+  const handleApplyPresetToForm = (preset: (typeof COMMAND_PRESETS)[number]) => {
+    setNewCmdName(preset.command);
+    setNewCmdGpio(preset.gpio || 23);
+    setNewCmdAction(preset.action);
+    setNewCmdReply(isMs ? preset.replyMs : preset.replyEn);
+    setNewCmdShowInMenu(true);
+  };
+
+  const handleStartEditCommand = (cmd: CustomBotCommand) => {
+    setEditingCmdId(cmd.id);
+    setEditDraft({
+      command: cmd.command,
+      gpio: cmd.gpio || 23,
+      action: cmd.action,
+      reply: isMs ? cmd.replyMs : cmd.replyEn,
+      showInMenu: Boolean(cmd.showInMenu),
+    });
+  };
+
+  const handleSaveEditCommand = () => {
+    if (!editingCmdId || !editDraft) return;
+    const cleaned = editDraft.command.trim().toLowerCase().replace(/\s+/g, '_');
+    if (!cleaned) return;
+    const normalized = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+    const desc = isPinAction(editDraft.action)
+      ? `GPIO ${editDraft.gpio} → ${editDraft.action}`
+      : editDraft.action;
+    setCommands((prev) =>
+      prev.map((c) =>
+        c.id === editingCmdId
+          ? {
+              ...c,
+              command: normalized,
+              gpio: isPinAction(editDraft.action) ? editDraft.gpio : 0,
+              action: editDraft.action,
+              descriptionMs: desc,
+              descriptionEn: desc,
+              replyMs: isMs ? editDraft.reply.trim() || c.replyMs : c.replyMs,
+              replyEn: !isMs ? editDraft.reply.trim() || c.replyEn : editDraft.reply.trim() || c.replyEn,
+              showInMenu: editDraft.showInMenu,
+            }
+          : c
+      )
+    );
+    setEditingCmdId(null);
+    setEditDraft(null);
+  };
+
+  const handleToggleCommandMenu = (id: string) => {
+    setCommands((prev) =>
+      prev.map((c) => (c.id === id ? { ...c, showInMenu: !c.showInMenu } : c))
+    );
   };
 
   const generatedInoCode = useMemo(() => {
     const customBlocks = commands
       .filter((c) => !c.builtin)
-      .map(
-        (c) => `    else if (text == "${c.command}") {
-      digitalWrite(${c.gpio}, ${
-          c.action === 'HIGH' ? 'HIGH' : c.action === 'LOW' ? 'LOW' : `!digitalRead(${c.gpio})`
-        });
-      bot.sendMessage(chat_id, "${c.replyMs.replace(/"/g, '\\"')}", "");
-    }`
-      )
+      .map((c) => {
+        const safeReply = c.replyMs.replace(/"/g, '\\"');
+        if (c.action === 'SENSOR') {
+          return `    else if (text == "${c.command}") {
+      bot.sendMessage(chat_id, readSensorReport(), "");
+    }`;
+        }
+        if (c.action === 'STATUS') {
+          return `    else if (text == "${c.command}") {
+      bot.sendMessage(chat_id, readStatusReport(), "");
+    }`;
+        }
+        if (c.action === 'ALL_ON') {
+          return `    else if (text == "${c.command}") {
+      digitalWrite(PIN_LED1, HIGH); digitalWrite(PIN_LED2, HIGH); digitalWrite(PIN_LED3, HIGH);
+      digitalWrite(PIN_RELAY1, HIGH); digitalWrite(PIN_RELAY2, HIGH); digitalWrite(PIN_BUZZER, HIGH);
+      bot.sendMessage(chat_id, "${safeReply}", "");
+    }`;
+        }
+        if (c.action === 'ALL_OFF') {
+          return `    else if (text == "${c.command}") {
+      digitalWrite(PIN_LED1, LOW); digitalWrite(PIN_LED2, LOW); digitalWrite(PIN_LED3, LOW);
+      digitalWrite(PIN_RELAY1, LOW); digitalWrite(PIN_RELAY2, LOW); digitalWrite(PIN_BUZZER, LOW);
+      bot.sendMessage(chat_id, "${safeReply}", "");
+    }`;
+        }
+        const pinExpr =
+          c.action === 'HIGH' ? 'HIGH' : c.action === 'LOW' ? 'LOW' : `!digitalRead(${c.gpio})`;
+        return `    else if (text == "${c.command}") {
+      digitalWrite(${c.gpio}, ${pinExpr});
+      bot.sendMessage(chat_id, "${safeReply}", "");
+    }`;
+      })
       .join('\n');
 
     return `#include <WiFi.h>
@@ -738,6 +1009,20 @@ UniversalTelegramBot bot(BOT_TOKEN, secured_client);
 unsigned long lastPollMs = 0;
 const unsigned long POLL_INTERVAL_MS = 1000;
 
+String readStatusReport() {
+  return "L1:" + String(digitalRead(PIN_LED1)) +
+         " L2:" + String(digitalRead(PIN_LED2)) +
+         " L3:" + String(digitalRead(PIN_LED3)) +
+         " R1:" + String(digitalRead(PIN_RELAY1)) +
+         " R2:" + String(digitalRead(PIN_RELAY2)) +
+         " BZ:" + String(digitalRead(PIN_BUZZER));
+}
+
+String readSensorReport() {
+  // Gantikan dengan bacaan sensor sebenar (DHT22 / HC-SR04 / PIR)
+  return "Suhu: 27.4 C | Kelembapan: 62% | Jarak: 48 cm";
+}
+
 void handleTelegramMessages(int count) {
   for (int i = 0; i < count; i++) {
     String chat_id = String(bot.messages[i].chat_id);
@@ -749,6 +1034,7 @@ void handleTelegramMessages(int count) {
 
     if (text == "/start" || text == "/help") {
       String menu = "Bot ESP32 Sedia!\\n";
+      menu += "/led_on /led_off /sensor_read\\n";
       menu += "/led1_on /led1_off\\n";
       menu += "/led2_on /led2_off\\n";
       menu += "/led3_on /led3_off\\n";
@@ -758,18 +1044,21 @@ void handleTelegramMessages(int count) {
       menu += "/all_on /all_off /status";
       bot.sendMessage(chat_id, menu, "");
     }
-    else if (text == "/led1_on")  { digitalWrite(PIN_LED1, HIGH);   bot.sendMessage(chat_id, "LED1 ON", ""); }
-    else if (text == "/led1_off") { digitalWrite(PIN_LED1, LOW);    bot.sendMessage(chat_id, "LED1 OFF", ""); }
-    else if (text == "/led2_on")  { digitalWrite(PIN_LED2, HIGH);   bot.sendMessage(chat_id, "LED2 ON", ""); }
-    else if (text == "/led2_off") { digitalWrite(PIN_LED2, LOW);    bot.sendMessage(chat_id, "LED2 OFF", ""); }
-    else if (text == "/led3_on")  { digitalWrite(PIN_LED3, HIGH);   bot.sendMessage(chat_id, "LED3 ON", ""); }
-    else if (text == "/led3_off") { digitalWrite(PIN_LED3, LOW);    bot.sendMessage(chat_id, "LED3 OFF", ""); }
-    else if (text == "/relay1_on")  { digitalWrite(PIN_RELAY1, HIGH); bot.sendMessage(chat_id, "RELAY1 ON", ""); }
-    else if (text == "/relay1_off") { digitalWrite(PIN_RELAY1, LOW);  bot.sendMessage(chat_id, "RELAY1 OFF", ""); }
-    else if (text == "/relay2_on")  { digitalWrite(PIN_RELAY2, HIGH); bot.sendMessage(chat_id, "RELAY2 ON", ""); }
-    else if (text == "/relay2_off") { digitalWrite(PIN_RELAY2, LOW);  bot.sendMessage(chat_id, "RELAY2 OFF", ""); }
-    else if (text == "/buzzer_on")  { digitalWrite(PIN_BUZZER, HIGH); bot.sendMessage(chat_id, "BUZZER ON", ""); }
-    else if (text == "/buzzer_off") { digitalWrite(PIN_BUZZER, LOW);  bot.sendMessage(chat_id, "BUZZER OFF", ""); }
+    else if (text == "/led_on")      { digitalWrite(PIN_LED1, HIGH);   bot.sendMessage(chat_id, "LED Utama ON", ""); }
+    else if (text == "/led_off")     { digitalWrite(PIN_LED1, LOW);    bot.sendMessage(chat_id, "LED Utama OFF", ""); }
+    else if (text == "/sensor_read" || text == "/sensor") { bot.sendMessage(chat_id, readSensorReport(), ""); }
+    else if (text == "/led1_on")     { digitalWrite(PIN_LED1, HIGH);   bot.sendMessage(chat_id, "LED1 ON", ""); }
+    else if (text == "/led1_off")    { digitalWrite(PIN_LED1, LOW);    bot.sendMessage(chat_id, "LED1 OFF", ""); }
+    else if (text == "/led2_on")     { digitalWrite(PIN_LED2, HIGH);   bot.sendMessage(chat_id, "LED2 ON", ""); }
+    else if (text == "/led2_off")    { digitalWrite(PIN_LED2, LOW);    bot.sendMessage(chat_id, "LED2 OFF", ""); }
+    else if (text == "/led3_on")     { digitalWrite(PIN_LED3, HIGH);   bot.sendMessage(chat_id, "LED3 ON", ""); }
+    else if (text == "/led3_off")    { digitalWrite(PIN_LED3, LOW);    bot.sendMessage(chat_id, "LED3 OFF", ""); }
+    else if (text == "/relay1_on")   { digitalWrite(PIN_RELAY1, HIGH); bot.sendMessage(chat_id, "RELAY1 ON", ""); }
+    else if (text == "/relay1_off")  { digitalWrite(PIN_RELAY1, LOW);  bot.sendMessage(chat_id, "RELAY1 OFF", ""); }
+    else if (text == "/relay2_on")   { digitalWrite(PIN_RELAY2, HIGH); bot.sendMessage(chat_id, "RELAY2 ON", ""); }
+    else if (text == "/relay2_off")  { digitalWrite(PIN_RELAY2, LOW);  bot.sendMessage(chat_id, "RELAY2 OFF", ""); }
+    else if (text == "/buzzer_on")   { digitalWrite(PIN_BUZZER, HIGH); bot.sendMessage(chat_id, "BUZZER ON", ""); }
+    else if (text == "/buzzer_off")  { digitalWrite(PIN_BUZZER, LOW);  bot.sendMessage(chat_id, "BUZZER OFF", ""); }
     else if (text == "/all_on") {
       digitalWrite(PIN_LED1, HIGH); digitalWrite(PIN_LED2, HIGH); digitalWrite(PIN_LED3, HIGH);
       digitalWrite(PIN_RELAY1, HIGH); digitalWrite(PIN_RELAY2, HIGH); digitalWrite(PIN_BUZZER, HIGH);
@@ -781,13 +1070,7 @@ void handleTelegramMessages(int count) {
       bot.sendMessage(chat_id, "Semua output OFF", "");
     }
     else if (text == "/status") {
-      String s = "L1:" + String(digitalRead(PIN_LED1)) +
-                 " L2:" + String(digitalRead(PIN_LED2)) +
-                 " L3:" + String(digitalRead(PIN_LED3)) +
-                 " R1:" + String(digitalRead(PIN_RELAY1)) +
-                 " R2:" + String(digitalRead(PIN_RELAY2)) +
-                 " BZ:" + String(digitalRead(PIN_BUZZER));
-      bot.sendMessage(chat_id, s, "");
+      bot.sendMessage(chat_id, readStatusReport(), "");
     }
 ${customBlocks}
   }
@@ -1114,8 +1397,8 @@ void loop() {
                   onChange={(e) => setChatInput(e.target.value)}
                   placeholder={
                     isMs
-                      ? 'Taip arahan (cth: /led1_on, /status, /sensor)...'
-                      : 'Type command (e.g. /led1_on, /status, /sensor)...'
+                      ? 'Taip arahan (cth: /led_on, /led_off, /sensor_read, /status)...'
+                      : 'Type command (e.g. /led_on, /led_off, /sensor_read, /status)...'
                   }
                   className="flex-1 min-w-0 h-9 px-3 rounded-xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] text-xs font-mono-code focus:outline-none focus:border-sky-500"
                 />
@@ -1280,22 +1563,41 @@ void loop() {
               onSubmit={handleAddCustomCommand}
               className="p-4 rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] space-y-3"
             >
-              <h2 className="text-sm font-bold flex items-center gap-2">
-                <Plus className="w-4 h-4 text-sky-500" />
-                {isMs ? 'Tambah Arahan Bot Telegram Tersuai' : 'Add Custom Telegram Bot Command'}
-              </h2>
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[150px_110px_120px_1fr_auto] gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-sm font-bold flex items-center gap-2">
+                  <Plus className="w-4 h-4 text-sky-500" />
+                  {isMs ? 'Tambah Arahan Bot Telegram Tersuai' : 'Add Custom Telegram Bot Command'}
+                </h2>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10.5px] text-slate-500">
+                    {isMs ? 'Praset:' : 'Presets:'}
+                  </span>
+                  {COMMAND_PRESETS.map((preset) => (
+                    <button
+                      key={preset.command}
+                      type="button"
+                      onClick={() => handleApplyPresetToForm(preset)}
+                      className="px-2 py-0.5 rounded-md border border-sky-500/35 bg-sky-500/10 hover:bg-sky-500/20 text-sky-700 dark:text-sky-300 font-mono-code text-[10.5px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      {preset.command}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[150px_110px_130px_1fr_auto] gap-2">
                 <input
                   type="text"
                   value={newCmdName}
                   onChange={(e) => setNewCmdName(e.target.value)}
-                  placeholder="/kipas_on"
+                  placeholder="/led_on"
                   className="h-9 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs"
                 />
                 <select
                   value={newCmdGpio}
+                  disabled={!isPinAction(newCmdAction)}
                   onChange={(e) => setNewCmdGpio(Number(e.target.value))}
-                  className="h-9 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs"
+                  className="h-9 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs disabled:opacity-45"
                 >
                   {[23, 22, 21, 19, 18, 25].map((p) => (
                     <option key={p} value={p}>
@@ -1305,12 +1607,16 @@ void loop() {
                 </select>
                 <select
                   value={newCmdAction}
-                  onChange={(e) => setNewCmdAction(e.target.value as 'HIGH' | 'LOW' | 'TOGGLE')}
+                  onChange={(e) => setNewCmdAction(e.target.value as CustomBotCommand['action'])}
                   className="h-9 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs"
                 >
                   <option value="HIGH">HIGH (ON)</option>
                   <option value="LOW">LOW (OFF)</option>
                   <option value="TOGGLE">TOGGLE</option>
+                  <option value="SENSOR">SENSOR READ</option>
+                  <option value="STATUS">STATUS GPIO</option>
+                  <option value="ALL_ON">ALL ON</option>
+                  <option value="ALL_OFF">ALL OFF</option>
                 </select>
                 <input
                   type="text"
@@ -1323,31 +1629,54 @@ void loop() {
                   type="submit"
                   className="h-9 px-4 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
                 >
-                  {isMs ? 'Tambah' : 'Add'}
+                  {isMs ? 'Simpan' : 'Save'}
                 </button>
               </div>
-              <div className="flex items-center gap-3 text-xs pt-1 border-t border-[var(--ide-border-subtle)]">
-                <span className="text-slate-500">
-                  {isMs ? 'Had Amaran Suhu DHT22:' : 'DHT22 Temp Alert Threshold:'}
-                </span>
-                <input
-                  type="number"
-                  min={15}
-                  max={80}
-                  value={alertTempThreshold}
-                  onChange={(e) => setAlertTempThreshold(Number(e.target.value) || 32)}
-                  className="w-16 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code tabular-nums text-xs"
-                />
-                <span className="font-mono-code text-slate-500">°C</span>
+              <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-2 border-t border-[var(--ide-border-subtle)]">
+                <label className="flex items-center gap-2 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={newCmdShowInMenu}
+                    onChange={(e) => setNewCmdShowInMenu(e.target.checked)}
+                    className="accent-sky-600"
+                  />
+                  <span>
+                    {isMs
+                      ? 'Papar sebagai butang dalam Menu Chat Telegram'
+                      : 'Show as button in Telegram Chat menu'}
+                  </span>
+                </label>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-500">
+                    {isMs ? 'Had Amaran Suhu DHT22:' : 'DHT22 Temp Alert Threshold:'}
+                  </span>
+                  <input
+                    type="number"
+                    min={15}
+                    max={80}
+                    value={alertTempThreshold}
+                    onChange={(e) => setAlertTempThreshold(Number(e.target.value) || 32)}
+                    className="w-16 h-7 px-2 rounded border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code tabular-nums text-xs"
+                  />
+                  <span className="font-mono-code text-slate-500">°C</span>
+                </div>
               </div>
             </form>
 
             <div className="rounded-2xl border border-[var(--ide-border-subtle)] bg-[var(--ide-panel-surface)] overflow-hidden">
               <div className="px-4 py-2.5 border-b border-[var(--ide-border-subtle)] bg-[var(--ide-header-surface)] flex items-center justify-between text-xs font-bold">
-                <span>{isMs ? `Senarai Arahan Aktif (${commands.length})` : `Active Commands (${commands.length})`}</span>
+                <span>
+                  {isMs
+                    ? `Senarai Arahan Aktif (${commands.length})`
+                    : `Active Commands (${commands.length})`}
+                </span>
                 <button
                   type="button"
-                  onClick={() => setCommands(DEFAULT_CUSTOM_COMMANDS)}
+                  onClick={() => {
+                    setCommands(DEFAULT_CUSTOM_COMMANDS);
+                    setEditingCmdId(null);
+                    setEditDraft(null);
+                  }}
                   className="text-[11px] font-semibold text-sky-600 dark:text-sky-300 flex items-center gap-1 cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
@@ -1355,46 +1684,167 @@ void loop() {
                 </button>
               </div>
               <div className="divide-y divide-[var(--ide-border-subtle)]">
-                {commands.map((c) => (
-                  <div
-                    key={c.id}
-                    className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <span className="font-mono-code font-bold text-sky-600 dark:text-sky-300">
-                        {c.command}
-                      </span>
-                      <span className="ml-2 font-mono-code text-[11px] text-slate-500">
-                        GPIO {c.gpio} → {c.action}
-                      </span>
-                      <p className="text-[11px] text-slate-500 mt-0.5">
-                        {isMs ? c.replyMs : c.replyEn}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          handleDispatchCommand(c.command);
-                          setTab('CHAT');
-                        }}
-                        className="h-7 px-2.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
-                      >
-                        {isMs ? 'Uji' : 'Test'}
-                      </button>
-                      {!c.builtin && (
+                {commands.map((c) => {
+                  const isEditing = editingCmdId === c.id && editDraft !== null;
+                  if (isEditing && editDraft) {
+                    return (
+                      <div key={c.id} className="px-4 py-3 bg-sky-500/5 space-y-2 text-xs">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[140px_105px_125px_1fr] gap-2">
+                          <input
+                            type="text"
+                            value={editDraft.command}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, command: e.target.value })
+                            }
+                            className="h-8 px-2 rounded-lg border border-sky-500/50 bg-[var(--ide-app-bg)] font-mono-code text-xs"
+                          />
+                          <select
+                            value={editDraft.gpio}
+                            disabled={!isPinAction(editDraft.action)}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, gpio: Number(e.target.value) })
+                            }
+                            className="h-8 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs disabled:opacity-45"
+                          >
+                            {[23, 22, 21, 19, 18, 25].map((p) => (
+                              <option key={p} value={p}>
+                                GPIO {p}
+                              </option>
+                            ))}
+                          </select>
+                          <select
+                            value={editDraft.action}
+                            onChange={(e) =>
+                              setEditDraft({
+                                ...editDraft,
+                                action: e.target.value as CustomBotCommand['action'],
+                              })
+                            }
+                            className="h-8 px-2 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] font-mono-code text-xs"
+                          >
+                            <option value="HIGH">HIGH (ON)</option>
+                            <option value="LOW">LOW (OFF)</option>
+                            <option value="TOGGLE">TOGGLE</option>
+                            <option value="SENSOR">SENSOR READ</option>
+                            <option value="STATUS">STATUS GPIO</option>
+                            <option value="ALL_ON">ALL ON</option>
+                            <option value="ALL_OFF">ALL OFF</option>
+                          </select>
+                          <input
+                            type="text"
+                            value={editDraft.reply}
+                            onChange={(e) =>
+                              setEditDraft({ ...editDraft, reply: e.target.value })
+                            }
+                            className="h-8 px-2.5 rounded-lg border border-[var(--ide-border-subtle)] bg-[var(--ide-app-bg)] text-xs"
+                          />
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <label className="flex items-center gap-1.5 text-[11px] cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={editDraft.showInMenu}
+                              onChange={(e) =>
+                                setEditDraft({ ...editDraft, showInMenu: e.target.checked })
+                              }
+                              className="accent-sky-600"
+                            />
+                            <span>{isMs ? 'Papar dalam Menu Chat' : 'Show in Chat menu'}</span>
+                          </label>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={handleSaveEditCommand}
+                              className="h-7 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                            >
+                              <Save className="w-3 h-3" />
+                              <span>{isMs ? 'Simpan' : 'Save'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCmdId(null);
+                                setEditDraft(null);
+                              }}
+                              className="h-7 px-2.5 rounded-md border border-[var(--ide-border-subtle)] hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                            >
+                              <X className="w-3 h-3" />
+                              <span>{isMs ? 'Batal' : 'Cancel'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={c.id}
+                      className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-code font-bold text-sky-600 dark:text-sky-300">
+                            {c.command}
+                          </span>
+                          <span className="font-mono-code text-[11px] text-slate-500">
+                            {isPinAction(c.action) ? `GPIO ${c.gpio} → ${c.action}` : c.action}
+                          </span>
+                          {!c.builtin && (
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[9.5px] font-bold">
+                              {isMs ? 'TERSUAI' : 'CUSTOM'}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          {isMs ? c.replyMs : c.replyEn}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
-                          onClick={() => setCommands((prev) => prev.filter((x) => x.id !== c.id))}
-                          className="h-7 w-7 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 flex items-center justify-center cursor-pointer"
-                          aria-label={isMs ? 'Padam arahan' : 'Delete command'}
+                          onClick={() => handleToggleCommandMenu(c.id)}
+                          className={`h-7 px-2 rounded-md border text-[10.5px] font-semibold cursor-pointer whitespace-nowrap ${
+                            c.showInMenu
+                              ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                              : 'border-[var(--ide-border-subtle)] text-slate-500 hover:border-sky-500/40'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
+                          {c.showInMenu ? (isMs ? 'Dalam Menu' : 'In Menu') : isMs ? '+ Menu' : '+ Menu'}
                         </button>
-                      )}
+                        <button
+                          type="button"
+                          onClick={() => handleStartEditCommand(c)}
+                          className="h-7 px-2 rounded-md border border-[var(--ide-border-subtle)] hover:border-sky-500/50 text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                          aria-label={isMs ? 'Sunting arahan' : 'Edit command'}
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span className="hidden sm:inline">{isMs ? 'Sunting' : 'Edit'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleDispatchCommand(c.command);
+                            setTab('CHAT');
+                          }}
+                          className="h-7 px-2.5 rounded-md bg-sky-500/15 hover:bg-sky-500/25 text-sky-700 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
+                        >
+                          {isMs ? 'Uji' : 'Test'}
+                        </button>
+                        {!c.builtin && (
+                          <button
+                            type="button"
+                            onClick={() => setCommands((prev) => prev.filter((x) => x.id !== c.id))}
+                            className="h-7 w-7 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-rose-500 flex items-center justify-center cursor-pointer"
+                            aria-label={isMs ? 'Padam arahan' : 'Delete command'}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

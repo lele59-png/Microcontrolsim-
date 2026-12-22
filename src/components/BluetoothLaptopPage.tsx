@@ -53,12 +53,56 @@ import { BluetoothRemoteModal } from './BluetoothRemoteModal';
 
 type PageTab = 'SIMULATOR_LAPTOP' | 'WIRELESS_LAB';
 type PhoneTxTransport = 'VIRTUAL' | 'WIFI_WS' | 'RFCOMM' | 'BLE';
+type AtLineEnding = 'CRLF' | 'LF' | 'CR' | 'NONE';
 
 interface ConsoleEntry {
   id: string;
   ts: number;
   dir: 'TX' | 'RX' | 'SYS';
   text: string;
+}
+
+interface AtLogEntry {
+  id: string;
+  ts: number;
+  dir: 'TX' | 'RX' | 'SYS';
+  text: string;
+  ending?: AtLineEnding;
+}
+
+const AT_QUICK_COMMANDS = [
+  'AT',
+  'AT+VERSION?',
+  'AT+NAME?',
+  'AT+ADDR?',
+  'AT+UART?',
+  'AT+PSWD?',
+  'AT+ROLE?',
+  'AT+STATE?',
+  'AT+RSSI?',
+  'AT+INQ',
+  'AT+HELP',
+  'AT+RESET',
+] as const;
+
+function lineEndingValue(mode: AtLineEnding): string {
+  if (mode === 'CRLF') return '\r\n';
+  if (mode === 'LF') return '\n';
+  if (mode === 'CR') return '\r';
+  return '';
+}
+
+function lineEndingLabel(mode: AtLineEnding): string {
+  if (mode === 'CRLF') return '\\r\\n';
+  if (mode === 'LF') return '\\n';
+  if (mode === 'CR') return '\\r';
+  return 'none';
+}
+
+function textToHex(input: string): string {
+  return Array.from(input)
+    .map((ch) => ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0'))
+    .join(' ');
 }
 
 interface EspOutputsState {
@@ -211,6 +255,54 @@ export const BluetoothLaptopPage: React.FC = () => {
   const outputsRef = useRef<EspOutputsState>(outputs);
   const pulseTimerRef = useRef<number | null>(null);
 
+  // Interactive AT Command / Bluetooth Serial Terminal state
+  const [atDeviceName, setAtDeviceName] = useState('Zer0-Voice');
+  const [atPin, setAtPin] = useState('1234');
+  const [atBaud, setAtBaud] = useState(115200);
+  const [atRole, setAtRole] = useState<0 | 1>(0);
+  const [atLineEnding, setAtLineEnding] = useState<AtLineEnding>('CRLF');
+  const [atLocalEcho, setAtLocalEcho] = useState(true);
+  const [atShowTimestamp, setAtShowTimestamp] = useState(true);
+  const [atHexMode, setAtHexMode] = useState(false);
+  const [atInput, setAtInput] = useState('');
+  const [atHistory, setAtHistory] = useState<string[]>(['AT', 'AT+VERSION?', 'AT+NAME?']);
+  const [atHistoryIdx, setAtHistoryIdx] = useState<number>(-1);
+  const [atTxBytes, setAtTxBytes] = useState(0);
+  const [atRxBytes, setAtRxBytes] = useState(0);
+  const [atCopied, setAtCopied] = useState(false);
+  const [atLogs, setAtLogs] = useState<AtLogEntry[]>([
+    {
+      id: 'at_init_1',
+      ts: Date.now(),
+      dir: 'SYS',
+      text: isMs
+        ? 'Terminal AT Siri Bluetooth sedia. Taip AT, AT+VERSION?, AT+NAME?, AT+HELP atau klik butang pantas.'
+        : 'Bluetooth Serial AT Terminal ready. Type AT, AT+VERSION?, AT+NAME?, AT+HELP or click a quick button.',
+    },
+  ]);
+  const atSectionRef = useRef<HTMLDivElement | null>(null);
+  const atInputRef = useRef<HTMLInputElement | null>(null);
+  const atEndRef = useRef<HTMLDivElement | null>(null);
+  const atConfigRef = useRef({
+    name: atDeviceName,
+    pin: atPin,
+    baud: atBaud,
+    role: atRole,
+    txConnected,
+    txPeerName,
+  });
+
+  useEffect(() => {
+    atConfigRef.current = {
+      name: atDeviceName,
+      pin: atPin,
+      baud: atBaud,
+      role: atRole,
+      txConnected,
+      txPeerName,
+    };
+  }, [atDeviceName, atPin, atBaud, atRole, txConnected, txPeerName]);
+
   useEffect(() => {
     outputsRef.current = outputs;
   }, [outputs]);
@@ -234,6 +326,27 @@ export const BluetoothLaptopPage: React.FC = () => {
       },
     ]);
   }, []);
+
+  const appendAtLog = useCallback(
+    (dir: 'TX' | 'RX' | 'SYS', text: string, ending?: AtLineEnding) => {
+      setAtLogs((prev) => [
+        ...prev.slice(-149),
+        {
+          id: `at_${dir}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          ts: Date.now(),
+          dir,
+          text,
+          ending,
+        },
+      ]);
+      if (dir === 'TX') {
+        setAtTxBytes((n) => n + text.length + (ending ? lineEndingValue(ending).length : 0));
+      } else if (dir === 'RX') {
+        setAtRxBytes((n) => n + text.length + 2);
+      }
+    },
+    []
+  );
 
   const triggerPulse = useCallback((dir: 'TX' | 'RX') => {
     if (dir === 'TX') {
@@ -415,6 +528,14 @@ export const BluetoothLaptopPage: React.FC = () => {
           triggerPulse('RX');
         }
       },
+      onRawDataReceived: (_clientId, chunk) => {
+        const cleaned = chunk.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+        const lines = cleaned.split('\n').map((l) => l.trim()).filter(Boolean);
+        for (const line of lines) {
+          triggerPulse('RX');
+          appendAtLog('RX', line);
+        }
+      },
       onMcsEnvelopeReceived: (clientId, env) => {
         if (env.module === 'SERIAL_TERMINAL') {
           const p = (env.payload ?? {}) as { data?: string };
@@ -525,6 +646,7 @@ export const BluetoothLaptopPage: React.FC = () => {
     parseEspCommand,
     syncOutputsToVm,
     triggerPulse,
+    appendAtLog,
   ]);
 
   useEffect(() => {
@@ -591,6 +713,11 @@ export const BluetoothLaptopPage: React.FC = () => {
   useEffect(() => {
     consoleEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [consoleLogs]);
+
+  // Keep AT terminal scrolled to bottom
+  useEffect(() => {
+    atEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [atLogs]);
 
   const sendEspCommand = useCallback(
     async (command: string) => {
@@ -995,6 +1122,212 @@ export const BluetoothLaptopPage: React.FC = () => {
     if (!manualCmd.trim()) return;
     void sendEspCommand(manualCmd);
     setManualCmd('');
+  };
+
+  const evaluateLocalAtCommand = useCallback(
+    (raw: string): string[] => {
+      const cmdTrim = raw.trim();
+      const upper = cmdTrim.toUpperCase();
+      const cfg = atConfigRef.current;
+
+      if (upper === 'AT') {
+        return ['OK'];
+      }
+      if (upper === 'AT+VERSION?' || upper === 'AT+VER?' || upper === 'AT+GMR') {
+        return [`+VERSION:ESP32-BT-SPP-v4.2.1 (${cfg.name})`, 'OK'];
+      }
+      if (upper === 'AT+NAME?') {
+        return [`+NAME:${cfg.name}`, 'OK'];
+      }
+      if (upper.startsWith('AT+NAME=')) {
+        const nextName = cmdTrim.slice(8).trim();
+        if (!nextName) return ['ERROR:(1)'];
+        setAtDeviceName(nextName);
+        return [`+NAME:${nextName}`, 'OK'];
+      }
+      if (upper === 'AT+PSWD?' || upper === 'AT+PIN?') {
+        return [`+PSWD:${cfg.pin}`, 'OK'];
+      }
+      if (upper.startsWith('AT+PSWD=') || upper.startsWith('AT+PIN=')) {
+        const eqIdx = cmdTrim.indexOf('=');
+        const nextPin = cmdTrim.slice(eqIdx + 1).replace(/"/g, '').trim();
+        if (!/^\d{4,6}$/.test(nextPin)) return ['ERROR:(2)'];
+        setAtPin(nextPin);
+        return [`+PSWD:${nextPin}`, 'OK'];
+      }
+      if (upper === 'AT+UART?' || upper === 'AT+BAUD?') {
+        return [`+UART:${cfg.baud},0,0`, 'OK'];
+      }
+      if (upper.startsWith('AT+UART=') || upper.startsWith('AT+BAUD=')) {
+        const eqIdx = cmdTrim.indexOf('=');
+        const parsedBaud = Number(cmdTrim.slice(eqIdx + 1).split(',')[0].trim());
+        const allowed = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+        if (!allowed.includes(parsedBaud)) return ['ERROR:(3)'];
+        setAtBaud(parsedBaud);
+        return [`+UART:${parsedBaud},0,0`, 'OK'];
+      }
+      if (upper === 'AT+ROLE?') {
+        return [`+ROLE:${cfg.role} (${cfg.role === 0 ? 'Slave' : 'Master'})`, 'OK'];
+      }
+      if (upper === 'AT+ROLE=0' || upper === 'AT+ROLE=1') {
+        const nextRole = upper.endsWith('1') ? 1 : 0;
+        setAtRole(nextRole);
+        return [`+ROLE:${nextRole} (${nextRole === 0 ? 'Slave' : 'Master'})`, 'OK'];
+      }
+      if (upper === 'AT+ADDR?') {
+        return ['+ADDR:24:6F:28:AB:CD:EF', 'OK'];
+      }
+      if (upper === 'AT+STATE?') {
+        const st = cfg.txConnected
+          ? `CONNECTED (${cfg.txPeerName || 'Zer0-Voice'})`
+          : 'PAIRED';
+        return [`+STATE:${st}`, 'OK'];
+      }
+      if (upper === 'AT+RSSI?') {
+        const jitter = -52 - Math.floor(Math.random() * 12);
+        return [`+RSSI:${jitter} dBm`, 'OK'];
+      }
+      if (upper === 'AT+INQ') {
+        return [
+          `+INQ:24:6F:28:AB:CD:EF,1F00,7FFF (${cfg.name})`,
+          '+INQ:98:D3:31:FB:22:10,1F00,7B20 (HC-05)',
+          '+INQ:7C:9E:BD:45:1A:08,0000,7C11 (ESP32-BLE-Lab)',
+          'OK',
+        ];
+      }
+      if (upper === 'AT+DISC') {
+        if (ctrlRef.current && cfg.txConnected) {
+          void ctrlRef.current.disconnectTx();
+        }
+        return ['+DISC:OK', 'OK'];
+      }
+      if (upper === 'AT+RESET' || upper === 'AT+ORGL') {
+        setAtDeviceName('Zer0-Voice');
+        setAtPin('1234');
+        setAtBaud(115200);
+        setAtRole(0);
+        return [upper === 'AT+ORGL' ? '+ORGL:FACTORY_DEFAULT' : '+RESET:REBOOTING', 'OK'];
+      }
+      if (upper === 'AT+HELP') {
+        return [
+          'AT | AT+VERSION? | AT+NAME? | AT+NAME=<n> | AT+PSWD? | AT+PSWD=<pin>',
+          'AT+UART? | AT+UART=<baud>,0,0 | AT+ROLE? | AT+ROLE=0|1 | AT+ADDR?',
+          'AT+STATE? | AT+RSSI? | AT+INQ | AT+DISC | AT+RESET | AT+ORGL',
+          'LED1:ON | LED1:OFF | RELAY1:ON | STATUS | ALL:OFF',
+          'OK',
+        ];
+      }
+
+      // Allow direct ESP32 control commands inside the AT serial terminal
+      const espRes = parseEspCommand(cmdTrim);
+      if (espRes.matched) {
+        setOutputs(espRes.next);
+        syncOutputsToVm(espRes.next);
+        return [espRes.reply, 'OK'];
+      }
+
+      return ['ERROR:(0)'];
+    },
+    [parseEspCommand, syncOutputsToVm]
+  );
+
+  const sendAtCommand = useCallback(
+    async (rawCmd: string) => {
+      const trimmed = rawCmd.trim();
+      if (!trimmed) return;
+
+      setAtHistory((prev) => {
+        const deduped = prev.filter((item) => item !== trimmed);
+        return [...deduped.slice(-29), trimmed];
+      });
+      setAtHistoryIdx(-1);
+
+      if (atLocalEcho) {
+        appendAtLog('TX', trimmed, atLineEnding);
+      }
+      triggerPulse('TX');
+
+      const framed = `${trimmed}${lineEndingValue(atLineEnding)}`;
+      const ctrl = ctrlRef.current;
+
+      // Real hardware transport: transmit framed AT bytes directly
+      if (ctrl && txConnected && transport !== 'VIRTUAL') {
+        try {
+          await ctrl.sendRawFromTx(framed);
+          appendAtLog(
+            'SYS',
+            isMs
+              ? `Dihantar melalui ${transport} (${framed.length} bait)`
+              : `Sent over ${transport} (${framed.length} bytes)`
+          );
+          return;
+        } catch (err) {
+          appendAtLog(
+            'SYS',
+            isMs
+              ? `Gagal hantar AT: ${err instanceof Error ? err.message : String(err)}`
+              : `AT send failed: ${err instanceof Error ? err.message : String(err)}`
+          );
+          return;
+        }
+      }
+
+      // Virtual Bluetooth AT module simulator response
+      const lines = evaluateLocalAtCommand(trimmed);
+      window.setTimeout(() => {
+        triggerPulse('RX');
+        for (const line of lines) {
+          appendAtLog('RX', line);
+        }
+      }, 75);
+    },
+    [
+      appendAtLog,
+      atLineEnding,
+      atLocalEcho,
+      evaluateLocalAtCommand,
+      isMs,
+      transport,
+      triggerPulse,
+      txConnected,
+    ]
+  );
+
+  const handleAtSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!atInput.trim()) return;
+    void sendAtCommand(atInput);
+    setAtInput('');
+  };
+
+  const handleAtKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'ArrowUp') {
+      if (atHistory.length === 0) return;
+      e.preventDefault();
+      const nextIdx = atHistoryIdx === -1 ? atHistory.length - 1 : Math.max(0, atHistoryIdx - 1);
+      setAtHistoryIdx(nextIdx);
+      setAtInput(atHistory[nextIdx] || '');
+    } else if (e.key === 'ArrowDown') {
+      if (atHistoryIdx === -1) return;
+      e.preventDefault();
+      const nextIdx = atHistoryIdx + 1;
+      if (nextIdx >= atHistory.length) {
+        setAtHistoryIdx(-1);
+        setAtInput('');
+      } else {
+        setAtHistoryIdx(nextIdx);
+        setAtInput(atHistory[nextIdx] || '');
+      }
+    }
+  };
+
+  const handleCopyAtLogs = () => {
+    const text = atLogs
+      .map((l) => `${atShowTimestamp ? `[${formatTime(l.ts)}] ` : ''}${l.dir}: ${l.text}`)
+      .join('\n');
+    navigator.clipboard?.writeText(text).catch(() => undefined);
+    setAtCopied(true);
+    window.setTimeout(() => setAtCopied(false), 1400);
   };
 
   const outputCards = [
@@ -2014,15 +2347,27 @@ export const BluetoothLaptopPage: React.FC = () => {
                         <Terminal className="w-3.5 h-3.5" />
                         SerialBT Console
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setConsoleLogs([])}
-                        title={isMs ? 'Padam log' : 'Clear log'}
-                        className="h-6 px-2 rounded-md border border-slate-700 hover:bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1 cursor-pointer"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                        <span>{isMs ? 'Padam' : 'Clear'}</span>
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            atSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                            window.setTimeout(() => atInputRef.current?.focus(), 200);
+                          }}
+                          className="h-6 px-2 rounded-md border border-teal-500/40 bg-teal-500/15 hover:bg-teal-500/25 text-[10px] font-mono-code font-bold text-teal-200 cursor-pointer whitespace-nowrap"
+                        >
+                          AT Terminal
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConsoleLogs([])}
+                          title={isMs ? 'Padam log' : 'Clear log'}
+                          className="h-6 px-2 rounded-md border border-slate-700 hover:bg-slate-800 text-[10px] text-slate-300 flex items-center gap-1 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>{isMs ? 'Padam' : 'Clear'}</span>
+                        </button>
+                      </div>
                     </div>
                     <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1 font-mono-code text-[11px] leading-relaxed">
                       {consoleLogs.length === 0 ? (
@@ -2073,6 +2418,221 @@ export const BluetoothLaptopPage: React.FC = () => {
                       </button>
                     </form>
                   </div>
+                </div>
+
+                {/* Interactive Bluetooth Serial / AT Command Terminal Panel */}
+                <div
+                  ref={atSectionRef}
+                  className="mx-3 sm:mx-4 mb-4 rounded-xl border border-slate-700/80 bg-slate-950 text-slate-100 overflow-hidden shadow-lg"
+                >
+                  {/* Terminal Header */}
+                  <div className="px-3 py-2 border-b border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <Terminal className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span className="text-xs font-bold font-mono-code text-emerald-300">
+                        {isMs
+                          ? 'Terminal Komunikasi Siri Bluetooth (AT)'
+                          : 'Bluetooth Serial AT Terminal'}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono-code tabular-nums text-slate-300">
+                        {atDeviceName} · {atBaud} bps · {atRole === 0 ? 'Slave' : 'Master'}
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-mono-code font-bold ${
+                          txConnected && transport !== 'VIRTUAL'
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                            : 'bg-sky-500/20 text-sky-300 border border-sky-500/40'
+                        }`}
+                      >
+                        {txConnected && transport !== 'VIRTUAL'
+                          ? `${transport} LIVE`
+                          : isMs
+                          ? 'SIMULASI AT'
+                          : 'AT SIM'}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono-code tabular-nums">
+                      <span className="text-sky-300">TX:{atTxBytes}B</span>
+                      <span className="text-emerald-300">RX:{atRxBytes}B</span>
+                      <select
+                        value={atLineEnding}
+                        onChange={(e) => setAtLineEnding(e.target.value as AtLineEnding)}
+                        aria-label={isMs ? 'Akhiran baris AT' : 'AT line ending'}
+                        className="h-6 px-1.5 rounded border border-slate-700 bg-slate-950 text-slate-200 text-[10px] font-mono-code cursor-pointer"
+                      >
+                        <option value="CRLF">CRLF (\r\n)</option>
+                        <option value="LF">LF (\n)</option>
+                        <option value="CR">CR (\r)</option>
+                        <option value="NONE">{isMs ? 'Tiada' : 'None'}</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setAtLocalEcho((v) => !v)}
+                        className={`h-6 px-1.5 rounded border text-[10px] font-bold cursor-pointer ${
+                          atLocalEcho
+                            ? 'border-sky-500/50 bg-sky-500/20 text-sky-200'
+                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        Echo
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAtShowTimestamp((v) => !v)}
+                        className={`h-6 px-1.5 rounded border text-[10px] font-bold cursor-pointer ${
+                          atShowTimestamp
+                            ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        TS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAtHexMode((v) => !v)}
+                        className={`h-6 px-1.5 rounded border text-[10px] font-bold cursor-pointer ${
+                          atHexMode
+                            ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200'
+                            : 'border-slate-700 text-slate-400 hover:bg-slate-800'
+                        }`}
+                      >
+                        HEX
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleCopyAtLogs}
+                        className="h-6 px-2 rounded border border-slate-700 hover:bg-slate-800 text-slate-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        {atCopied ? (
+                          <Check className="w-3 h-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3 h-3" />
+                        )}
+                        <span>{atCopied ? (isMs ? 'Disalin' : 'Copied') : isMs ? 'Salin' : 'Copy'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAtLogs([]);
+                          setAtTxBytes(0);
+                          setAtRxBytes(0);
+                        }}
+                        className="h-6 px-2 rounded border border-slate-700 hover:bg-slate-800 text-slate-300 flex items-center gap-1 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                        <span>{isMs ? 'Padam' : 'Clear'}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Quick AT Command Chips */}
+                  <div className="px-3 py-2 border-b border-slate-800/90 bg-slate-900/60 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-semibold text-slate-400 mr-1">
+                      {isMs ? 'Arahan Pantas:' : 'Quick AT:'}
+                    </span>
+                    {AT_QUICK_COMMANDS.map((cmd) => (
+                      <button
+                        key={cmd}
+                        type="button"
+                        onClick={() => void sendAtCommand(cmd)}
+                        className="px-2 py-0.5 rounded-md border border-slate-700 bg-slate-950 hover:border-emerald-500/60 hover:text-emerald-300 text-[10.5px] font-mono-code text-slate-200 transition-colors cursor-pointer whitespace-nowrap"
+                      >
+                        {cmd}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* AT Terminal Output Log */}
+                  <div className="h-44 overflow-y-auto p-3 space-y-1 font-mono-code text-[11px] leading-relaxed">
+                    {atLogs.length === 0 ? (
+                      <div className="text-slate-500 text-center py-10">
+                        {isMs
+                          ? 'Tiada log AT lagi. Taip AT atau klik butang arahan pantas di atas.'
+                          : 'No AT logs yet. Type AT or click a quick command button above.'}
+                      </div>
+                    ) : (
+                      atLogs.map((entry) => {
+                        const displayBody = atHexMode
+                          ? textToHex(
+                              entry.text +
+                                (entry.ending ? lineEndingValue(entry.ending) : '')
+                            )
+                          : entry.text;
+                        return (
+                          <div key={entry.id} className="flex items-start gap-2 break-all">
+                            {atShowTimestamp && (
+                              <span className="text-slate-500 tabular-nums shrink-0 text-[10px] pt-px">
+                                {formatTime(entry.ts)}
+                              </span>
+                            )}
+                            <span
+                              className={`font-bold shrink-0 text-[10px] pt-px ${
+                                entry.dir === 'TX'
+                                  ? 'text-sky-400'
+                                  : entry.dir === 'RX'
+                                  ? 'text-emerald-400'
+                                  : 'text-amber-400'
+                              }`}
+                            >
+                              {entry.dir === 'TX' ? 'TX>' : entry.dir === 'RX' ? 'RX<' : 'SYS'}
+                            </span>
+                            <span
+                              className={`min-w-0 ${
+                                entry.dir === 'RX' && entry.text.startsWith('ERROR')
+                                  ? 'text-rose-400 font-semibold'
+                                  : entry.dir === 'RX' && entry.text === 'OK'
+                                  ? 'text-emerald-300 font-bold'
+                                  : 'text-slate-200'
+                              }`}
+                            >
+                              {displayBody}
+                              {!atHexMode && entry.dir === 'TX' && entry.ending && entry.ending !== 'NONE' && (
+                                <span className="ml-1 text-[9.5px] text-slate-500">
+                                  {lineEndingLabel(entry.ending)}
+                                </span>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })
+                    )}
+                    <div ref={atEndRef} />
+                  </div>
+
+                  {/* AT Terminal Input Row */}
+                  <form
+                    onSubmit={handleAtSubmit}
+                    className="p-2 border-t border-slate-800 bg-slate-900 flex items-center gap-2"
+                  >
+                    <span className="pl-1 font-mono-code text-xs font-bold text-emerald-400 shrink-0">
+                      AT&gt;
+                    </span>
+                    <input
+                      ref={atInputRef}
+                      type="text"
+                      value={atInput}
+                      onChange={(e) => {
+                        setAtInput(e.target.value);
+                        setAtHistoryIdx(-1);
+                      }}
+                      onKeyDown={handleAtKeyDown}
+                      placeholder={
+                        isMs
+                          ? 'Taip arahan AT (cth: AT, AT+NAME=ESP32-Lab, AT+UART=9600,0,0, AT+HELP)...'
+                          : 'Type AT command (e.g. AT, AT+NAME=ESP32-Lab, AT+UART=9600,0,0, AT+HELP)...'
+                      }
+                      aria-label={isMs ? 'Input arahan AT Bluetooth' : 'Bluetooth AT command input'}
+                      className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-700 bg-slate-950 text-xs font-mono-code text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-emerald-500"
+                    />
+                    <button
+                      type="submit"
+                      className="h-8 px-3.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Send className="w-3.5 h-3.5" />
+                      <span>{isMs ? 'Hantar AT' : 'Send AT'}</span>
+                    </button>
+                  </form>
                 </div>
               </div>
 

@@ -225,6 +225,7 @@ export interface BtClientAdapterCallbacks {
   onMcsEnvelopeReceived?: (clientId: string, envelope: McsWpEnvelope, transport: McsWpTransport) => void;
   onMcsPacketLogged?: (entry: McsWpPacketLogEntry) => void;
   onPhoneSensorData?: (sensors: BtRemoteSensorPayload) => void;
+  onRawDataReceived?: (clientId: string, chunk: string, transport: McsWpTransport) => void;
 }
 
 function mapElectronTransport(raw: unknown): BtRemoteClientInfo['transport'] {
@@ -315,6 +316,9 @@ export class BluetoothRemoteClientController {
     directionSide: 'HOST' | 'TX'
   ): void {
     const items = this.getParser(clientId).pushChunkMixed(rawChunk);
+    if (items.length === 0 && rawChunk.length > 0 && !rawChunk.trimStart().startsWith('{')) {
+      this.callbacks.onRawDataReceived?.(clientId, rawChunk, transport);
+    }
     for (const item of items) {
       if (item.kind === 'BT1') {
         const pkt = item.packet;
